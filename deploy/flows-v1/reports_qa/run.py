@@ -1,0 +1,38 @@
+import sys,json,os,shutil,secrets,subprocess,time,uuid,yaml
+from pathlib import Path
+root=Path.cwd()
+sys.path.insert(0,str(root/'dev/src/deploy/flows-v1'))
+import flows as f
+rev=f.git(root/'dev/src','rev-parse','HEAD')
+uid=uuid.uuid4().hex[:10]
+name='flows-dev-qa-'+uid
+qa=root/'dev/work/tmp'/name
+(qa/'dev').mkdir(parents=True)
+f.configs(qa,'dev',root/'dev/src')
+wd=qa/'dev'
+from reports_config import enable
+cfg=yaml.safe_load((wd/'config.yaml').read_text())
+enable(cfg)
+cfg['models']=[dict(name='fixture',use='langchain_openai:ChatOpenAI',model='fixture',base_url='http://mock:8080/v1',api_key='fixture-only')]
+(wd/'config.yaml').write_text(yaml.safe_dump(cfg))
+spec=yaml.safe_load((wd/'docker-compose.dev.yml').read_text())
+spec['name']=name
+services=spec['services']
+for key in ['nginx','frontend','objects']:del services[key]
+services['mock']={'image':'flows-export:'+rev,'command':['python','-B','/mock.py'],'volumes':['./mock.py:/mock.py:ro']}
+services['gateway']['volumes'][0]=str(root/'data/dev/releases'/rev/'skills').replace('\\','/')+':/app/skills:ro'
+spec['networks']={'default':{'internal':True}}
+services['reports-bridge']['volumes'][0]['source']=(root.parent/'reports/data/development/secrets/saas-demo.secret').as_posix()
+services['reports-bridge']['networks']=['default','egress']
+spec['networks']['egress']={}
+shutil.copy(Path(__file__).parent/'mock.py',wd/'mock.py')
+(wd/'qa.yml').write_text(yaml.safe_dump(spec))
+os.environ['RELEASE_SHA']=rev
+def call(*args,**kw):
+ return subprocess.run(['docker','compose','-p',name,'--env-file','.env.dev','-f','qa.yml',*args],cwd=wd,check=kw.pop('check',True),**kw)
+try:
+ call('up','-d','--wait','--wait-timeout','120')
+ call('exec','-T','-w','/app/backend','gateway','.venv/bin/python','-Bu','-',input=Path(__file__).with_name('check.py').read_bytes())
+ call('logs','--no-log-prefix','reports-bridge','mock')
+finally:
+ call('down','-v','--timeout','5')
