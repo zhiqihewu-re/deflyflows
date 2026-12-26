@@ -151,6 +151,21 @@ def build(root):
         specs={'flows-web':(stage,['-f',OPS+'/templates/web.Dockerfile','--target','prod']),
                'flows-api':(stage,['-f',OPS+'/templates/api.Dockerfile']),
                'flows-edge':(edge,[]),'flows-export':(wk,[])}
+        # Optional local dependency reuse. Source is always the new Git archive.
+        previous = os.getenv('FLOWS_WEB_DEPS_SHA')
+        if previous:
+            need(re.fullmatch('[a-f0-9]{40}', previous), 'Invalid web cache SHA')
+            old = json.loads((root/'data/dev/releases'/(previous+'.json')).read_text())
+            need(old['sha'] == previous and image_id('flows-web:'+previous) == old['images']['flows-web'], 'Web cache image mismatch')
+            web = stage/OPS/'templates/web.Dockerfile'
+            content = web.read_text()
+            marker = 'FROM base AS builder\nRUN cd /app/frontend && pnpm install --frozen-lockfile --network-concurrency=12'
+            need(content.count(marker) == 1, 'Review web builder')
+            copy = ('FROM flows-web:'+previous+' AS cached_deps\nFROM base AS builder\n'
+                    'RUN --network=none --mount=from=cached_deps,source=/app/frontend,target=/prior '
+                    'cd frontend && for f in package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc; do cmp "$f" "/prior/$f" || exit 1; done\n'
+                    'COPY --from=cached_deps /app/frontend/node_modules /app/frontend/node_modules')
+            web.write_text(content.replace(marker, copy))
         wheels=root/'dev/work/cache/wheels'
         if wheels.is_dir():
             specs['flows-api']=(stage,['-f',OPS+'/templates/offline.Dockerfile','--build-context','wheels='+str(wheels)])

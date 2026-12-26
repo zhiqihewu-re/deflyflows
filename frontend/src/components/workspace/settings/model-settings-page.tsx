@@ -38,6 +38,7 @@ import {
 import { isStaticWebsiteOnly } from "@/core/static-mode";
 
 import { ModelCatalogDialog } from "./model-catalog-dialog";
+import { ModelCenter } from "./model-center";
 import { ModelConnectionFields } from "./model-connection-fields";
 import { SettingsSection } from "./settings-section";
 
@@ -59,8 +60,6 @@ function modelManagementError(
   }
   return error instanceof Error ? error.message : text.failed;
 }
-
-import { ModelCenter } from "./model-center";
 
 export function ModelSettingsPage() {
   const { user } = useAuth();

@@ -3,12 +3,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fetch } from "@/core/api/fetcher";
+import { useAuth } from "@/core/auth/AuthProvider";
 import { getBackendBaseURL } from "@/core/config";
 import { MODELS_QUERY_KEY } from "@/core/models/hooks";
-import { useAuth } from "@/core/auth/AuthProvider";
+
 import { SettingsSection } from "./settings-section";
 
 type Link = {
@@ -365,7 +367,8 @@ export function ModelCenter() {
                     e.preventDefault();
                     const form = new FormData(e.currentTarget);
                     const edit = editing !== "new";
-                    const secret = String(form.get("secret") ?? "").trim();
+                    const raw = form.get("secret");
+                    const secret = typeof raw === "string" ? raw.trim() : "";
                     if (
                       edit &&
                       secret &&
@@ -375,7 +378,7 @@ export function ModelCenter() {
                     )
                       return;
                     const sync =
-                      (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
+                      e.nativeEvent.submitter?.getAttribute(
                         "value",
                       ) === "sync";
                     void work(
@@ -388,7 +391,7 @@ export function ModelCenter() {
                           label: form.get("label"),
                           provider,
                           api_key: secret || null,
-                          base_url: form.get("url") || null,
+                          base_url: form.get("url") ?? null,
                         });
                         setEditing(null);
                         toast.success("连接已保存");
