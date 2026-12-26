@@ -69,6 +69,8 @@ class ManagedModel(BaseModel):
     favorite: bool = False
     preferred: bool = False
     verified: bool = False
+    overrides: dict[str, bool] = Field(default_factory=dict)
+    detected: dict[str, bool] = Field(default_factory=dict)
 
     @field_validator("base_url")
     @classmethod
@@ -160,6 +162,24 @@ class ManagedModel(BaseModel):
             settings["reasoning"] = reasoning
         if self.supports_vision is not None:
             settings["supports_vision"] = self.supports_vision
+        caps = self.detected | self.overrides
+        if self.verified or "tools" in caps:
+            settings["supports_tool_calling"] = caps.get("tools", True)
+        if "vision" in caps:
+            settings["supports_vision"] = caps["vision"]
+        if "thinking" in caps or caps.get("effort") is False:
+            contract = settings.get("reasoning") or {}
+            contract = contract.model_dump() if hasattr(contract, "model_dump") else dict(contract)
+            if caps.get("thinking") is False:
+                contract = {"thinking": "unsupported", "dialect": "none"}
+                settings.pop("when_thinking_enabled", None)
+            elif caps.get("thinking") and contract.get("thinking","unsupported") == "unsupported":
+                contract = {"thinking": "optional", "dialect": "none", "history": "preserve"}
+                settings["when_thinking_enabled"] = {"extra_body": {"enable_thinking": True}}
+                settings["when_thinking_disabled"] = {"extra_body": {"enable_thinking": False}}
+            if caps.get("effort") is False:
+                contract.pop("effort", None)
+            settings["reasoning"] = contract
         if self.max_tokens is not None:
             settings["max_tokens"] = self.max_tokens
         result = ModelConfig(
@@ -290,6 +310,7 @@ class ManagedModelStore:
                     raise ManagedModelInputError("Invalid model capability overrides") from None
             saved = config.model_copy(update={"api_key": secret, "display_name": display_name, "revision": uuid4().hex})
             saved.connection_id = None
+            saved.detected = previous.detected if previous and saved.verified else {}
             records = [saved if item.name == saved.name else item for item in records] if previous else [*records, saved]
             # Compatibility for native save/import callers. Never let an
             # untrusted connection_id redirect a credential to another host.

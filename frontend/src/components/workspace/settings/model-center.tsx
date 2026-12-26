@@ -35,6 +35,10 @@ type Binding = {
   preferred: boolean;
   favorite: boolean;
   verified: boolean;
+  tools: boolean;
+  effort: boolean;
+  overrides: Record<string, boolean>;
+  detected: Record<string, boolean>;
   thinking: boolean;
   vision: boolean;
 };
@@ -170,13 +174,15 @@ export function ModelCenter() {
     action: string,
     x: { id: string; revision: string },
     model = "",
+    overrides?: Record<string, boolean>,
   ) {
     const res = await api<Result>("", {
       action,
       id: x.id,
       revision: x.revision,
       model,
-      confirmed: action === "test",
+      confirmed: action === "test" || action === "detect",
+      overrides,
     });
     if (res.error) throw new Error(errors[res.error] ?? res.error);
     return res;
@@ -722,6 +728,47 @@ export function ModelCenter() {
                         ? "· 本次目录未返回"
                         : ""}
                     </p>
+                    {m?.available && (
+                      <details className="my-2 rounded border p-2">
+                        <summary className="cursor-pointer">
+                          能力设置 · {m.thinking ? "Pro" : "闪速"} {m.tools && "· Ultra"}
+                        </summary>
+                        {(["tools", "thinking", "vision", "effort"] as const).map((k) => (
+                          <label key={k} className="my-2 flex items-center justify-between gap-2">
+                            <span>
+                              {{tools:"工具调用", thinking:"深度思考", vision:"图片理解", effort:"推理强度"}[k]}
+                              {m[k] ? " · 开" : " · 关"}
+                              {m.overrides[k] !== undefined ? "（手动）" :
+                                m.detected[k] || (k === "tools" && m.verified) ? "（已验证）" : "（预设）"}
+                            </span>
+                            <select className="bg-background rounded border p-1"
+                              value={String(m.overrides[k] ?? "auto")}
+                              disabled={!!busy}
+                              onChange={(e) => {
+                                const next = {...m.overrides};
+                                if (e.target.value === "auto") delete next[k];
+                                else next[k] = e.target.value === "true";
+                                void work("保存能力设置…", async () => {
+                                  await send("capabilities", x, id, next);
+                                });
+                              }}>
+                              <option value="auto">自动</option>
+                              {k !== "effort" && <option value="true">开启</option>}
+                              <option value="false">关闭</option>
+                            </select>
+                          </label>
+                        ))}
+                        <p className="text-muted-foreground">修改立即保存。自动优先使用验证结果。推理强度依照服务商协议。手动开启不保证模型支持。</p>
+                        <Button size="sm" variant="outline" disabled={!!busy}
+                          onClick={() => {
+                            if (window.confirm(id + " 将发送一次思考和一次合成图片测试，可能收费。仅记录成功项，保留手动设置。继续吗？"))
+                              void work("正在验证思考与图片理解…", async () => {
+                                await send("detect", x, id);
+                                toast.success("检测结束，请核对已验证标记");
+                              });
+                          }}>测试思考与图片理解</Button>
+                      </details>
+                    )}
                     <div className="flex flex-wrap gap-1">
                       {m?.available ? (
                         <>

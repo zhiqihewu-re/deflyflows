@@ -116,6 +116,18 @@ def _capabilities(provider: str, model: str) -> dict[str, Any]:
         result.update(
             supports_vision=True, reasoning={"thinking": "optional", "dialect": "anthropic"}, when_thinking_enabled={"thinking": {"type": "enabled", "budget_tokens": 1024}}, when_thinking_disabled={"thinking": {"type": "disabled"}}
         )
+    elif provider == "qwen-cn" and model == "qwen3.8-flash":
+        result.update(
+            supports_vision=True,
+            reasoning={
+                "thinking": "optional",
+                "dialect": "none",
+                "history": "preserve",
+                "effort": {"values": ["low", "high"], "aliases": {"minimal": "low", "medium": "high"}, "path": "extra_body.reasoning_effort"},
+            },
+            when_thinking_enabled={"extra_body": {"enable_thinking": True}},
+            when_thinking_disabled={"extra_body": {"enable_thinking": False}},
+        )
     elif provider == "qwen-cn" and model == "deepseek-v4.1-flash-1214":
         result.update(
             supports_tool_calling=True,

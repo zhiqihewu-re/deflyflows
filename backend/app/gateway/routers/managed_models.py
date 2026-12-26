@@ -279,6 +279,41 @@ async def import_model(request: Request, body: ImportModelRequest):
         raise HTTPException(503, "Managed model storage is unavailable") from None
 
 # Flows uses the existing admin guards, encrypted catalog and native probe.
+async def _detect(profile):
+    import base64
+    import io
+    import secrets
+    from PIL import Image, ImageDraw
+
+    found = {}
+    for kind in ("thinking", "vision"):
+        try:
+            cfg = profile.model_copy(update={"overrides": {kind: True}}).runtime_config()
+            app = AppConfig.model_validate({"models": [cfg], "sandbox": {"use": "deerflow.sandbox.local:LocalSandboxProvider"}})
+            llm = create_chat_model(name=cfg.name, app_config=app, thinking_enabled=kind=="thinking",
+                attach_tracing=False, model_overrides={"timeout": 25, "max_retries": 0, "max_tokens": 768})
+            prompt = "Compute 19*13. Reply with digits only."
+            if kind == "vision":
+                img = Image.new("RGB", (320, 180), "white")
+                colors = secrets.SystemRandom().sample(["red","blue","green","black","purple","orange"], 3)
+                for i, color in enumerate(colors):
+                    ImageDraw.Draw(img).rectangle((10+i*104,40,96+i*104,140),fill=color)
+                buf = io.BytesIO()
+                img.save(buf, "PNG")
+                uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+                prompt = [{"type":"text","text":"Return the three colors left to right, English lowercase separated by spaces only."},
+                          {"type":"image_url","image_url":{"url":uri}}]
+            async with asyncio.timeout(28):
+                result = await llm.ainvoke([HumanMessage(content=prompt)], config={"callbacks":[]})
+            if kind == "vision" and str(result.content).strip().lower() == " ".join(colors):
+                found[kind] = True
+            if kind == "thinking" and result.additional_kwargs.get("reasoning_content"):
+                found[kind] = True
+        except Exception:
+            continue
+    return found
+
+
 class CenterAction(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     action: str
@@ -290,6 +325,7 @@ class CenterAction(BaseModel):
     api_key: SecretStr | None = None
     model: str = Field(default="", max_length=200)
     confirmed: bool = False
+    overrides: dict[str, bool] = Field(default_factory=dict)
 
 
 def _center():
@@ -298,7 +334,9 @@ def _center():
     effective = {x.name: x for x in config.models}
     def info(x):
         active = effective.get(x.name) if x.name in config._managed_model_names else None
-        return x.public() | {"thinking": bool(active and active.supports_thinking),
+        return x.public() | {"tools": bool(active and active.supports_tool_calling),
+                             "effort": bool(active and active.supports_reasoning_effort),
+                             "thinking": bool(active and active.supports_thinking),
                              "vision": bool(active and active.supports_vision),
                              "available": bool(active)}
     return {"connections": [x.public() for x in links], "models": [info(x) for x in models],
@@ -354,7 +392,7 @@ async def change_center(request: Request, body: CenterAction):
     store = ManagedModelStore()
     links, records = await asyncio.to_thread(store.snapshot)
     a = body.action
-    if a not in {"add", "edit", "sync", "pause", "resume", "delete", "test", "disable", "favorite", "default", "manual"}:
+    if a not in {"add", "edit", "sync", "pause", "resume", "delete", "test", "disable", "favorite", "default", "manual", "capabilities", "detect"}:
         raise HTTPException(422, "未知操作")
     if a == "add":
         url = (body.base_url or "").rstrip("/") or None
@@ -374,7 +412,7 @@ async def change_center(request: Request, body: CenterAction):
             link.api_key = body.api_key
         if link.provider != "openai-compatible" and not link.api_key:
             raise HTTPException(422, "需要密钥")
-    if a in {"add", "edit", "sync", "test", "resume"}:
+    if a in {"add", "edit", "sync", "test", "resume", "detect"}:
         try:
             profile = _profile(link, body.model or "catalog-check")
             await asyncio.to_thread(_check_target, profile.base_url)
@@ -398,6 +436,18 @@ async def change_center(request: Request, body: CenterAction):
             ManagedModel.valid_model_id(body.model)
         except ValueError:
             raise HTTPException(422, "无效模型 ID") from None
+    if a in {"detect", "capabilities"}:
+        prior = next((m for m in records if m.connection_id == link.id and m.model == body.model), None)
+        if not prior or not prior.enabled or not link.enabled:
+            raise HTTPException(409, "请先测试并启用模型")
+        if body.overrides.keys() - {"vision", "thinking", "tools", "effort"} or body.overrides.get("effort"):
+            raise HTTPException(422, "推理强度须使用已适配的协议")
+        if a == "detect":
+            if not body.confirmed:
+                raise HTTPException(422, "需要确认推理费用")
+            detected = await _detect(prior)
+            if not detected:
+                return {"id": link.id, "error": "未取得有效能力证据，原设置已保留"}
     if a == "test":
         if not body.confirmed:
             raise HTTPException(422, "需要确认推理费用")
@@ -434,6 +484,7 @@ async def change_center(request: Request, body: CenterAction):
                 x.catalog, x.synced, x.partial, x.error = [], None, False, None
                 for m in bindings:
                     m.enabled = m.preferred = m.verified = False
+                    m.detected = {}
         elif a == "sync":
             x.error = error
             if not error:
@@ -457,6 +508,15 @@ async def change_center(request: Request, body: CenterAction):
                 bindings.append(m)
             if a == "test":
                 m.enabled = m.verified = True
+            if a == "detect":
+                m.detected.update(detected)
+            if a == "capabilities":
+                m.overrides = body.overrides
+            if a in {"detect", "capabilities"}:
+                try:
+                    m.runtime_config()
+                except ValueError:
+                    raise HTTPException(422, "能力配置与模型协议冲突") from None
             if a == "disable":
                 m.enabled = m.preferred = False
             if a == "favorite":

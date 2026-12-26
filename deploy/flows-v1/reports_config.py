@@ -15,7 +15,7 @@ def enable(cfg):
 
 def enable_live(cfg):
     enable(cfg)
-    names = ("reports_review", "native_pdf_text")
+    names = ("reports_review", "native_pdf_text", "native_pdf_page")
     cfg["tools"] = [t for t in cfg["tools"] if t["name"] not in names]
     for name in names:
         cfg["tools"].append(dict(name=name, group="reports" if name=="reports_review" else "file:read",
