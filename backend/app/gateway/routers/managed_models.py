@@ -277,3 +277,225 @@ async def import_model(request: Request, body: ImportModelRequest):
         return {"status": "saved", "model": saved}
     except (OSError, ValueError):
         raise HTTPException(503, "Managed model storage is unavailable") from None
+
+# Flows uses the existing admin guards, encrypted catalog and native probe.
+class CenterAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    action: str
+    id: str = ""
+    revision: str = ""
+    label: str = Field(default="", max_length=100)
+    provider: str = ""
+    base_url: str | None = None
+    api_key: SecretStr | None = None
+    model: str = Field(default="", max_length=200)
+    confirmed: bool = False
+
+
+def _center():
+    links, models = ManagedModelStore().snapshot()
+    config = get_app_config()
+    effective = {x.name: x for x in config.models}
+    def info(x):
+        active = effective.get(x.name) if x.name in config._managed_model_names else None
+        return x.public() | {"thinking": bool(active and active.supports_thinking),
+                             "vision": bool(active and active.supports_vision),
+                             "available": bool(active)}
+    return {"connections": [x.public() for x in links], "models": [info(x) for x in models],
+            "yaml": [x.name for x in config.models if x.name not in config._managed_model_names],
+            "providers": [x.public() for x in PROVIDERS]}
+
+
+@router.get("/center")
+async def center(request: Request):
+    await require_admin_user(request, detail=_ADMIN)
+    return await asyncio.to_thread(_center)
+
+
+def _current(links, body):
+    link = next((x for x in links if x.id == body.id), None)
+    if not link or link.revision != body.revision:
+        raise HTTPException(409, "连接已变化，请刷新")
+    return link
+
+
+def _profile(link, model):
+    return ManagedModel(provider=link.provider, base_url=link.base_url, api_key=link.api_key, model=model)
+
+
+def _check_target(url):
+    import ipaddress
+    import os
+    import socket
+    from urllib.parse import urlsplit
+    if not url:
+        return
+    if url in os.getenv("FLOWS_LOCAL_MODEL_URLS", "").split(","):
+        return
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or "\\" in url:
+        raise HTTPException(422, "自定义连接需要 HTTPS 或管理员批准的本地地址")
+    try:
+        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+        if not addresses or any(not ipaddress.ip_address(x[4][0]).is_global for x in addresses):
+            raise HTTPException(422, "地址不在允许范围内")
+    except OSError:
+        raise HTTPException(422, "域名无法解析") from None
+
+
+@router.post("/center")
+async def change_center(request: Request, body: CenterAction):
+    from datetime import UTC, datetime
+    from uuid import uuid4
+    from app.gateway.model_discovery import DiscoveryError, fetch_model_catalog
+    from deerflow.config.managed_models import Connection
+
+    await require_admin_user(request, detail=_ADMIN)
+    store = ManagedModelStore()
+    links, records = await asyncio.to_thread(store.snapshot)
+    a = body.action
+    if a not in {"add", "edit", "sync", "pause", "resume", "delete", "test", "disable", "favorite", "default", "manual"}:
+        raise HTTPException(422, "未知操作")
+    if a == "add":
+        url = (body.base_url or "").rstrip("/") or None
+        if url:
+            from urllib.parse import urlsplit
+            if not urlsplit(url).path:
+                url += "/v1"
+        link = Connection(id=uuid4().hex, revision=uuid4().hex, label=body.label, provider=body.provider,
+                          base_url=url, api_key=body.api_key)
+    else:
+        link = _current(links, body)
+    if a in {"add", "edit"}:
+        if not body.label:
+            raise HTTPException(422, "请填写连接名称")
+        link.label = body.label
+        if body.api_key:
+            link.api_key = body.api_key
+        if link.provider != "openai-compatible" and not link.api_key:
+            raise HTTPException(422, "需要密钥")
+    if a in {"add", "edit", "sync", "test", "resume"}:
+        try:
+            profile = _profile(link, body.model or "catalog-check")
+            await asyncio.to_thread(_check_target, profile.base_url)
+        except ValueError:
+            raise HTTPException(422, "请检查服务商、模型 ID、密钥和接口地址") from None
+    if not link.enabled and a in {"sync", "test", "default"}:
+        raise HTTPException(409, "连接已停用")
+    if a == "edit" and body.api_key and not link.api_key.get_secret_value().strip():
+        raise HTTPException(422, "无效密钥")
+    error = None
+    ids, partial = [], False
+    if a == "sync":
+        try:
+            ids, partial = await fetch_model_catalog(profile)
+        except DiscoveryError as exc:
+            error = exc.code
+    if a in {"test", "manual", "disable", "favorite", "default"}:
+        if not body.model:
+            raise HTTPException(422, "缺少模型 ID")
+        try:
+            ManagedModel.valid_model_id(body.model)
+        except ValueError:
+            raise HTTPException(422, "无效模型 ID") from None
+    if a == "test":
+        if not body.confirmed:
+            raise HTTPException(422, "需要确认推理费用")
+        prior = next((x for x in records if x.connection_id == link.id and x.model == body.model), None)
+        if prior:
+            profile = prior
+        probe = await test_model(request, SaveModelRequest(config=profile))
+        if not probe["ok"]:
+            return {"id": link.id, "error": probe["message"]}
+    if a in {"test", "manual"}:
+        config = await asyncio.to_thread(get_app_config)
+        reserved = {x.name for x in config.models}
+
+    def apply(current, models):
+        now = datetime.now(UTC).isoformat()
+        if a == "add":
+            if any(x.label == link.label for x in current):
+                raise HTTPException(409, "连接名称重复")
+            current.append(link)
+            return
+        x = _current(current, body)
+        bindings = [m for m in models if m.connection_id == x.id]
+        if a == "delete":
+            if bindings or x.enabled:
+                raise HTTPException(409, "仅能删除已停用且无模型绑定的连接")
+            current.remove(x)
+            return
+        if a == "edit":
+            if any(c.id != x.id and c.label == link.label for c in current):
+                raise HTTPException(409, "连接名称重复")
+            x.label = link.label
+            if body.api_key and x.api_key != link.api_key:
+                x.api_key = link.api_key
+                x.catalog, x.synced, x.partial, x.error = [], None, False, None
+                for m in bindings:
+                    m.enabled = m.preferred = m.verified = False
+        elif a == "sync":
+            x.error = error
+            if not error:
+                if not partial or not x.synced or x.partial:
+                    x.catalog, x.synced, x.partial = ids, now, partial
+                else:
+                    x.error = "partial_retained"
+        elif a in {"pause", "resume"}:
+            x.enabled = a == "resume"
+        else:
+            m = next((v for v in bindings if v.model == body.model), None)
+            if not m:
+                if a not in {"test", "manual"}:
+                    raise HTTPException(409, "请先添加模型")
+                name = "flows-" + uuid4().hex
+                if name in reserved:
+                    raise HTTPException(409, "模型名称冲突")
+                m = _profile(x, body.model).model_copy(update={"connection_id": x.id, "name": name,
+                    "display_name": f"{x.label} · {body.model}"[:100], "enabled": False})
+                models.append(m)
+                bindings.append(m)
+            if a == "test":
+                m.enabled = m.verified = True
+            if a == "disable":
+                m.enabled = m.preferred = False
+            if a == "favorite":
+                m.favorite = not m.favorite
+            if a == "default":
+                if not m.enabled:
+                    raise HTTPException(409, "模型未启用")
+                for other in models:
+                    if other.preferred:
+                        other.preferred = False
+                        other.revision = uuid4().hex
+                m.preferred = True
+        x.revision = uuid4().hex
+        link.revision = x.revision
+        for m in bindings:
+            m.revision = uuid4().hex
+
+    await run_drained_write("Change model center", store.change, (HTTPException,), apply)
+    return {"id": link.id, "revision": link.revision, "error": error}
+
+
+@router.get("/center/usage")
+async def center_usage(request: Request, days: int = 30):
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import func, select
+    from deerflow.persistence.engine import get_session_factory
+    from deerflow.persistence.run.model import RunRow as R
+    import hashlib
+
+    await require_admin_user(request, detail=_ADMIN)
+    if days not in (1, 7, 30, 90):
+        raise HTTPException(422, "无效时间范围")
+    keys = [R.model_name, R.user_id, R.assistant_id]
+    totals = [R.llm_call_count, R.total_input_tokens, R.total_output_tokens, R.total_tokens, R.subagent_tokens]
+    stmt = select(*keys, func.count(), *(func.sum(x) for x in totals)).where(
+        R.operation_kind == "run", R.created_at >= datetime.now(UTC) - timedelta(days=days)).group_by(*keys)
+    async with get_session_factory()() as session:
+        rows = (await session.execute(stmt)).all()
+    return [{"name": m or "", "user": hashlib.sha256(str(uid).encode()).hexdigest()[:10],
+             "agent": agent or "—", "runs": n, "calls": calls or 0, "input": i or 0, "output": o or 0,
+             "total": t or 0, "sub": sub or 0} for m, uid, agent, n, calls, i, o, t, sub in rows]
+

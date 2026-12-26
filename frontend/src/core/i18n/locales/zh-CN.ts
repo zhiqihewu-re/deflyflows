@@ -2346,7 +2346,7 @@ export const zhCN: Translations = {
       catalogCount: (visible, total, selected) =>
         `显示 ${visible} / ${total} 个 · 已选 ${selected} 个`,
       testAndAdd: (count) => `测试并添加（${count}）`,
-      title: "模型",
+      title: "大模型中心",
       description: "管理供用户选择的共享模型。服务器配置中的模型为只读。",
       adminOnly: "只有管理员可以管理共享模型，演示模式不支持此功能。",
       add: "添加模型",
@@ -2420,7 +2420,7 @@ export const zhCN: Translations = {
       updateFailed: "账号更新失败。",
     },
     sections: {
-      models: "模型",
+      models: "大模型中心",
       users: "用户",
       account: "账号",
       appearance: "外观",

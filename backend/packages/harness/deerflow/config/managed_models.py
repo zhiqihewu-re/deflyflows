@@ -34,6 +34,23 @@ _lock = threading.RLock()
 _cache: tuple | None = None
 
 
+class Connection(BaseModel):
+    id: str
+    label: str
+    provider: str
+    base_url: str | None = None
+    api_key: SecretStr | None = None
+    enabled: bool = True
+    revision: str
+    catalog: list[str] = Field(default_factory=list)
+    partial: bool = False
+    synced: str | None = None
+    error: str | None = None
+
+    def public(self):
+        return self.model_dump(exclude={"api_key"}) | {"has_key": bool(self.api_key)}
+
+
 class ManagedModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(default="", pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,99})?$")
@@ -48,6 +65,10 @@ class ManagedModel(BaseModel):
     context_window: int | None = Field(default=None, gt=0)
     max_tokens: int | None = Field(default=None, gt=0)
     revision: str | None = None
+    connection_id: str | None = None
+    favorite: bool = False
+    preferred: bool = False
+    verified: bool = False
 
     @field_validator("base_url")
     @classmethod
@@ -183,19 +204,58 @@ class ManagedModelStore:
             read_or_create_secret_file(self.key_path, lambda: Fernet.generate_key().decode("ascii"))
         return Fernet(self.key_path.read_bytes())
 
-    def list(self) -> list[ManagedModel]:
+    def snapshot(self) -> tuple[list[Connection], list[ManagedModel]]:
         if not self.path.exists():
-            return []
+            return [], []
         try:
             raw = json.loads(self._cipher().decrypt(self.path.read_bytes()))
-            return [ManagedModel.model_validate(item) for item in raw]
+            if isinstance(raw, list):
+                # Read legacy data without mutating it during startup. Stable IDs
+                # come from the first binding, never from a hash of the key.
+                links: list[Connection] = []
+                models = [ManagedModel.model_validate(row) for row in raw]
+                for item in models:
+                    link = next((x for x in links if (x.provider, x.base_url, x.api_key) ==
+                                 (item.provider, item.base_url, item.api_key)), None)
+                    if link is None:
+                        link = Connection(id="legacy-" + item.name, label=get_managed_model_provider(item.provider).display_name
+                                          + f" · {len(links)+1}", provider=item.provider, base_url=item.base_url,
+                                          api_key=item.api_key, revision=item.revision or item.name)
+                        links.append(link)
+                    item.connection_id = link.id
+                return links, models
+            if raw["version"] != 2:
+                raise ValueError
+            links = [Connection.model_validate(x) for x in raw["connections"]]
+            by_id = {x.id: x for x in links}
+            models = [ManagedModel.model_validate(x) for x in raw["models"]]
+            for item in models:
+                link = by_id[item.connection_id]
+                if (link.provider, link.base_url) != (item.provider, item.base_url):
+                    raise ValueError
+                item.api_key = link.api_key
+            return links, models
         except Exception:
-            # Never include provider secrets or decrypted validation inputs.
             raise ValueError("Cannot read managed models; check the catalog and encryption key") from None
+
+    def list(self) -> list[ManagedModel]:
+        return self.snapshot()[1]
+
+    def _commit(self, links, models):
+        payload = {"version": 2, "connections": [
+            x.model_dump(exclude={"api_key"}) | {"api_key": x.api_key.get_secret_value() if x.api_key else None}
+            for x in links], "models": [x.model_dump(exclude={"api_key"}) for x in models]}
+        self._write(self.path, self._cipher(create=True).encrypt(json.dumps(payload, ensure_ascii=False).encode()))
+
+    def change(self, callback):
+        with _lock, extensions_config_file_lock(self.path):
+            links, models = self.snapshot()
+            callback(links, models)
+            self._commit(links, models)
 
     def save(self, config: ManagedModel, *, expected_revision: str | None, reserved_names: set[str] | None = None, deduplicate: bool = False, expected_source: tuple[str, str] | None = None) -> ManagedModel:
         with _lock, extensions_config_file_lock(self.path):
-            records = self.list()
+            links, records = self.snapshot()
             if expected_source is not None and not any((item.name, item.revision) == expected_source for item in records):
                 raise FileExistsError("Connection changed; reload before importing")
             if deduplicate:
@@ -230,9 +290,26 @@ class ManagedModelStore:
                     raise ManagedModelInputError("Invalid model capability overrides") from None
             saved = config.model_copy(update={"api_key": secret, "display_name": display_name, "revision": uuid4().hex})
             records = [saved if item.name == saved.name else item for item in records] if previous else [*records, saved]
-            payload = [{**item.model_dump(exclude={"api_key"}), "api_key": item.api_key.get_secret_value() if item.api_key else None} for item in records]
-            cipher = self._cipher(create=True)
-            self._write(self.path, cipher.encrypt(json.dumps(payload).encode("utf-8")))
+            # Compatibility for native save/import callers. Never let an
+            # untrusted connection_id redirect a credential to another host.
+            link = next((x for x in links if x.id == (previous.connection_id if previous else None)), None)
+            if link and (link.provider, link.base_url, link.api_key) != (saved.provider, saved.base_url, secret):
+                if sum(x.connection_id == link.id for x in records if x.name != saved.name):
+                    raise ManagedModelInputError("Edit shared credentials in Connections")
+                link.provider, link.base_url, link.api_key = saved.provider, saved.base_url, secret
+                link.catalog, link.synced, link.error, link.revision = [], None, None, uuid4().hex
+            if link is None:
+                link = next((x for x in links if (x.provider, x.base_url, x.api_key) ==
+                             (saved.provider, saved.base_url, secret)), None)
+            if link is None:
+                link = Connection(id=uuid4().hex, label=display_name, provider=saved.provider,
+                                  base_url=saved.base_url, api_key=secret, revision=uuid4().hex)
+                links.append(link)
+            saved.connection_id = link.id
+            saved.favorite = bool(previous and previous.favorite)
+            saved.preferred = bool(previous and previous.preferred and saved.enabled)
+            saved.verified = bool(previous and previous.verified and previous.model == saved.model and previous.api_key == secret)
+            self._commit(links, records)
             return saved
 
     @staticmethod
@@ -264,8 +341,12 @@ def merge_managed_models(config: AppConfig) -> AppConfig:
         if _cache is not None and _cache[0] is config and _cache[1] == signature:
             return _cache[2]
         yaml_names = {item.name for item in config.models}
-        managed = [item.runtime_config() for item in store.list() if item.enabled and item.name not in yaml_names]
-        result = config.model_copy(update={"models": [*config.models, *managed]})
+        links, records = store.snapshot()
+        active = {x.id for x in links if x.enabled}
+        managed = [item.runtime_config() for item in records if item.connection_id in active and item.enabled and item.name not in yaml_names]
+        preferred = {x.name for x in records if x.preferred}
+        ordered = sorted([*config.models, *managed], key=lambda x: x.name not in preferred)
+        result = config.model_copy(update={"models": ordered})
         result._models_by_name = {**config._models_by_name, **{item.name: item for item in managed}}
         result._managed_model_names = {item.name for item in managed}
         _cache = (config, signature, result)

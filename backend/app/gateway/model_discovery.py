@@ -8,7 +8,7 @@ import httpx
 from deerflow.config.managed_model_providers import get_managed_model_provider
 from deerflow.config.managed_models import ManagedModel
 
-MAX_MODELS = 2000
+MAX_MODELS = 10000
 MAX_BYTES = 2 * 1024 * 1024
 
 
@@ -24,6 +24,9 @@ async def fetch_model_catalog(profile: ManagedModel) -> tuple[list[str], bool]:
     key = profile.api_key.get_secret_value() if profile.api_key else None
     native = provider.protocol == "anthropic-messages"
     url = endpoint.rstrip("/") + ("/v1/models" if native else "/models")
+    bailian = profile.provider == "qwen-cn"
+    if bailian:
+        url = "https://dashscope.aliyuncs.com/api/v1/models"
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     if native:
         headers.update({"x-api-key": key or "", "anthropic-version": "2023-06-01"})
@@ -35,14 +38,22 @@ async def fetch_model_catalog(profile: ManagedModel) -> tuple[list[str], bool]:
     cursor = None
     size = 0
     try:
-        async with asyncio.timeout(20), client:
-            for _ in range(20):
+        seen = set()
+        received = 0
+        async with asyncio.timeout(60), client:
+            for page in range(1, 101):
                 params = {"limit": 100, **({"after_id": cursor} if cursor else {})} if native else None
+                if bailian:
+                    params = {"page_no": page, "page_size": 100}
+                elif cursor and not native:
+                    params = {"after": cursor}
                 async with client.stream("GET", url, headers=headers, params=params) as response:
                     if response.status_code in (401, 403):
                         raise DiscoveryError("authentication_failed")
                     if response.status_code in (404, 405):
                         raise DiscoveryError("discovery_unsupported")
+                    if response.status_code == 429:
+                        raise DiscoveryError("rate_limited")
                     if response.status_code != 200:
                         raise DiscoveryError("discovery_failed")
                     # Reject compression before HTTPX can allocate a decoded
@@ -53,9 +64,22 @@ async def fetch_model_catalog(profile: ManagedModel) -> tuple[list[str], bool]:
                     async for chunk in response.aiter_bytes():
                         size += len(chunk)
                         if size > MAX_BYTES:
+                            if names:
+                                return sorted(names), True
                             raise DiscoveryError("response_limit")
                         chunks.append(chunk)
                     data = json.loads(b"".join(chunks))
+                if bailian:
+                    output = data.get("output") or {}
+                    total = output.get("total")
+                    rows = output.get("models")
+                    if not isinstance(total, int) or not isinstance(rows, list) or data.get("success") is False:
+                        raise DiscoveryError("discovery_failed")
+                    received += len(rows)
+                    if received > total or (received < total and not rows):
+                        raise DiscoveryError("inconsistent_page")
+                    data = {"data": [{"id": x.get("model")} for x in rows], "has_more": received < total}
+                before = len(names)
                 if not isinstance(data, dict) or not isinstance(data.get("data"), list):
                     raise DiscoveryError("discovery_failed")
                 for item in data["data"]:
@@ -65,13 +89,29 @@ async def fetch_model_catalog(profile: ManagedModel) -> tuple[list[str], bool]:
                     names.add(name)
                     if len(names) >= MAX_MODELS:
                         return sorted(names), True
-                if not native or not data.get("has_more"):
-                    return sorted(names), bool(data.get("has_more"))
+                if not data.get("has_more"):
+                    if bailian and len(names) != total:
+                        return sorted(names), True
+                    return sorted(names), bool(data.get("next") or data.get("next_page_token") or
+                        isinstance(data.get("total"), int) and len(names) < data["total"])
+                if len(names) == before:
+                    return sorted(names), True
+                if bailian:
+                    continue
+                if not native and not data.get("last_id"):
+                    return sorted(names), True
                 next_cursor = data.get("last_id")
                 if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or len(next_cursor) > 200:
                     raise DiscoveryError("discovery_failed")
+                if next_cursor in seen:
+                    raise DiscoveryError("inconsistent_page")
+                seen.add(next_cursor)
                 cursor = next_cursor
             return sorted(names), True
+    except (TimeoutError, httpx.TimeoutException):
+        if names:
+            return sorted(names), True
+        raise DiscoveryError("timeout") from None
     except DiscoveryError:
         raise
     except Exception:

@@ -60,7 +60,18 @@ function modelManagementError(
   return error instanceof Error ? error.message : text.failed;
 }
 
+import { ModelCenter } from "./model-center";
+
 export function ModelSettingsPage() {
+  const { user } = useAuth();
+  const { t } = useI18n();
+  if (user?.system_role !== "admin" || isStaticWebsiteOnly()) {
+    return <p>{t.settings.models.adminOnly}</p>;
+  }
+  return <ModelCenter />;
+}
+
+export function NativeModelSettingsPage() {
   const { user } = useAuth();
   const { t } = useI18n();
   const text = t.settings.models;

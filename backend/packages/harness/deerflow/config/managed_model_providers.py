@@ -51,6 +51,7 @@ PROVIDERS = (
     ManagedModelProvider("minimax-token-plan", "MiniMax (International, Token Plan)", "https://api.minimax.io/v1", _MINIMAX, defaults={"temperature": 1.0}),
     ManagedModelProvider("minimax-cn-token-plan", "MiniMax (China, Token Plan)", "https://api.minimax.cn/v1", _MINIMAX, defaults={"temperature": 1.0}),
     ManagedModelProvider("stepfun", "StepFun", "https://api.stepfun.com/v1", _STEPFUN),
+    ManagedModelProvider("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1"),
     ManagedModelProvider("openai-compatible", "Custom OpenAI-compatible", None),
 )
 _PROVIDER_BY_ID = {provider.id: provider for provider in PROVIDERS}
