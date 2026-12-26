@@ -1,4 +1,4 @@
-"""Flows dev: process-local controls for the single Gateway worker."""
+"""Flows: process-local controls for the single Gateway worker."""
 import asyncio
 import hashlib
 import json
@@ -11,7 +11,7 @@ from logging.handlers import RotatingFileHandler
 
 from fastapi import HTTPException
 
-enabled = os.getenv("FLOWS_ENV") == "dev"
+enabled = os.getenv("FLOWS_ENV") in {"dev", "prod"}
 limit = int(os.getenv("FLOWS_USER_RUNS", "2"))
 deadline = int(os.getenv("FLOWS_RUN_SECONDS", "1800"))
 if min(limit, deadline) < 1:

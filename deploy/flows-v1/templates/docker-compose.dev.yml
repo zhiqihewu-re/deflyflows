@@ -66,6 +66,7 @@ services:
         target: /run/secrets/reports
         read_only: true
         bind: {create_host_path: false}
+      - ../data/dev/releases/${RELEASE_SHA:?build-first}/dev-only/reports_bridge.py:/app/backend/reports_bridge.py:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/ready',timeout=4)"]
       interval: 5s
@@ -104,6 +105,7 @@ services:
       - ./extensions_config.json:/app/backend/extensions_config.json
       - ./work/runtime:/app/backend/.deer-flow
       - ./work/cache:/flows-cache
+      - ../data/dev/releases/${RELEASE_SHA:?build-first}/dev-only/reports_tool.py:/app/backend/reports_tool.py:ro
       - ../data/dev/audit:/flows-audit
       - ./work/export:/export
     depends_on:

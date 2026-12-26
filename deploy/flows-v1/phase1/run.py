@@ -21,6 +21,7 @@ spec=yaml.safe_load((wd/'docker-compose.dev.yml').read_text())
 spec['name']=name
 services=spec['services']
 services['gateway']['depends_on'].pop('reports-bridge')
+services['gateway']['volumes']=[v for v in services['gateway']['volumes'] if '/dev-only/' not in v]
 services['gateway']['environment']['FLOWS_RUN_SECONDS']='12'
 for key in ['nginx','frontend','objects','reports-bridge']:del services[key]
 services['mock']={'image':'flows-export:'+rev,'command':['python','-B','/mock.py'],'volumes':['./mock.py:/mock.py:ro']}

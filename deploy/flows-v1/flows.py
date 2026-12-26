@@ -163,7 +163,11 @@ def build(root):
         d.mkdir(exist_ok=True)
         if not (d/'skills').exists(): shutil.copytree(stage/'skills',d/'skills')
         need(tree(d/'skills')==tree(stage/'skills'),'Candidate skills mismatch')
-        puts={'sha':rev,'images':images,'skills':tree(stage/'skills'),
+        adapter=d/'dev-only'
+        adapter.mkdir()
+        for module in ('reports_bridge.py','reports_tool.py'):
+            shutil.copyfile(stage/OPS/'templates'/module,adapter/module)
+        puts={'sha':rev,'images':images,'skills':tree(stage/'skills'),'dev_adapter':tree(adapter),
               'templates':{x:sha(stage/OPS/'templates'/x) for x in ['docker-compose.yml','docker-compose.dev.yml','init-db.sh']}}
         put(manifest,json.dumps(puts,indent=2))
     print('Candidate built. Test in dev before promotion:',rev)
@@ -174,7 +178,7 @@ def tree(folder):
             h.update(p.relative_to(folder).as_posix().encode())
             h.update(sha(p).encode())
     return h.hexdigest()
-def approve(root,rev):
+def approve(root,rev,*,candidate=False):
     need(re.fullmatch('[a-f0-9]{40}',rev or ''),'Need full commit SHA')
     dev=root/'data/dev/releases'
     prod=root/'data/prod/releases'
@@ -184,7 +188,13 @@ def approve(root,rev):
     evidence=dev.parent/'reviews'/(rev+'.md')
     need(evidence.is_file() and evidence.stat().st_size and Path(report['evidence']).resolve()==evidence.resolve(),'Invalid evidence')
     need((dev/'active-sha.txt').read_text().strip()==rev,'Not tested in dev')
-    need(git(root/'prod/src','rev-parse','HEAD')==rev,'Release main first')
+    if candidate:
+        need(git(root/'dev/src','rev-parse','HEAD')==rev and not git(root/'dev/src','status','--porcelain'),'Dirty or stale developer build')
+        need(git(root/'dev/src','merge-base','main',rev)==git(root/'dev/src','rev-parse','main'),'Divergent main')
+        need(not list(prod.glob('*.deployed')) and not (prod/'active-sha.txt').exists(),'Only before first production deployment')
+        need(any((root/'data/prod/backups').glob('*/manifest.json')),'First deployment requires backup')
+    else:
+        need(git(root/'prod/src','rev-parse','HEAD')==rev,'Release main first')
     need(record['sha']==rev and record['skills']==tree(dev/rev/'skills'),'Invalid manifest')
     for name in IMAGES:
         need(image_id(name+':'+rev)==record['images'][name],'Changed image')
@@ -192,11 +202,22 @@ def approve(root,rev):
     d.mkdir(exist_ok=True)
     if not (d/'skills').exists(): shutil.copytree(dev/rev/'skills',d/'skills')
     need(tree(d/'skills')==record['skills'],'Release skill hash mismatch')
-    put(prod/(rev+'.json'),json.dumps(record,indent=2))
+    record.pop('dev_adapter',None)
+    target=prod/(rev+'.json')
+    if target.exists():
+        need(json.loads(target.read_text())==record,'Existing release manifest differs')
+    else:
+        put(target,json.dumps(record,indent=2))
     print('Staged, not started:',rev)
 
 def compose(root,e,cmd,rev,s3=False):
     history=root/'data'/e/'releases'
+    candidate=cmd=='candidate'
+    if candidate:
+        need(e=='prod' and not s3 and re.fullmatch('[a-f0-9]{40}',rev or ''),'First candidate requires explicit production SHA')
+        check(root)
+        approve(root,rev,candidate=True)
+        cmd='up'
     restore=cmd=='rollback'
     if restore:
         need(e=='prod' and (history/'active-sha.txt').exists(),'Need existing production release')
@@ -209,15 +230,20 @@ def compose(root,e,cmd,rev,s3=False):
     need(re.fullmatch('[a-f0-9]{40}',rev or ''),'Specify --sha with 40 lowercase hex characters')
     if e=='prod' and cmd=='up':
         need(not git(wd/'src','status','--porcelain'),'Dirty main worktree')
-        if restore:
+        if candidate:
+            need(not git(wd/'src','tag','--list','v1.0.0'),'Already tagged')
+        elif restore:
             need(git(wd/'src','merge-base',rev,'main')==rev and (history/(rev+'.deployed')).exists(),'Not previously deployed')
         else:
             need(git(wd/'src','rev-parse','HEAD')==rev,'main must point at approved SHA')
-        need(git(wd/'src','rev-parse','--verify','refs/tags/'+os.environ.get('FLOWS_TAG','v1.0.0')+'^{commit}')==rev,'Wrong release tag')
+        if not candidate:
+            need(git(wd/'src','rev-parse','--verify','refs/tags/'+os.environ.get('FLOWS_TAG','v1.0.0')+'^{commit}')==rev,'Wrong release tag')
     if cmd=='up':
         need(git(wd/'src','branch','--show-current')==('main' if e=='prod' else 'develop'),'Wrong branch')
         record=json.loads((root/'data'/e/'releases'/(rev+'.json')).read_text(encoding='utf8'))
         need(record['sha']==rev,'Manifest mismatch')
+        if e=='dev' and 'dev_adapter' in record:
+            need(tree(history/rev/'dev-only')==record['dev_adapter'],'Dev adapter mismatch')
         need(tree(root/'data'/e/'releases'/rev/'skills')==record['skills'],'Skills mismatch')
         for f in [cf,'init-db.sh']:
             need(sha(wd/f)==record['templates'][f],'Local deployment file diverged: '+f)
@@ -231,12 +257,12 @@ def compose(root,e,cmd,rev,s3=False):
         run(base+['config','--quiet'],cwd=wd,env=clean)
     args={'up':['up','-d','--no-build','--wait','--wait-timeout','300'],'status':['ps'],'stop':['stop'],'config':['config','--quiet']}
     now=datetime.datetime.now(datetime.timezone.utc)
-    event={'utc':now.isoformat(),'env':e,'action':'rollback' if restore else cmd,'sha':rev,'success':False}
+    event={'utc':now.isoformat(),'env':e,'action':'candidate' if candidate else ('rollback' if restore else cmd),'sha':rev,'success':False}
     try:
         run(base+args[cmd],cwd=wd,env=clean)
         if cmd=='up':
             (history/'active-sha.txt').write_text(rev,encoding='utf8')
-            (history/(rev+'.deployed')).touch()
+            (history/(rev+('.candidate' if candidate else '.deployed'))).touch()
         if cmd=='status':
             snapshot=run(base+['ps','--format','{{.Service}} {{.State}} {{.Health}}'],cwd=wd,env=clean,capture=True)
             (root/'data'/e/'logs'/now.strftime('services-%Y%m%d-%H%M%S.txt')).write_text(snapshot,encoding='utf8')
@@ -290,7 +316,7 @@ def verify(root,e,rev):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['init','check','verify','build','approve','rollback','up','status','stop','config'])
+    parser.add_argument('action',choices=['init','check','verify','build','approve','candidate','rollback','up','status','stop','config'])
     parser.add_argument('--root',type=Path,required=True)
     parser.add_argument('--env',choices=['prod','dev'])
     parser.add_argument('--sha')
@@ -304,7 +330,7 @@ def main():
     if a.action=='approve': approve(root,a.sha)
     if a.action=='build':
         build(root)
-    if a.action in ['up','status','stop','config','rollback','verify']:
+    if a.action in ['candidate','up','status','stop','config','rollback','verify']:
         need(a.env,'Pass --env')
         rev=a.sha
         if not rev and a.action in ['status','stop','verify']:

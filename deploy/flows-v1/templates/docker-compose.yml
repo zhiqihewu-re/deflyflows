@@ -31,6 +31,7 @@ services:
     image: redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?initialize-first}
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
     command: ["sh","-ec",'umask 077; printf "requirepass %s\nappendonly yes\n" "$$REDISCLI_AUTH" >/tmp/flows.conf; chown redis:redis /tmp/flows.conf; exec /usr/local/bin/docker-entrypoint.sh redis-server /tmp/flows.conf']
     volumes:
       - redis:/data
@@ -56,6 +57,8 @@ services:
     command: ["sh","-ec","cd backend && PYTHONPATH=. exec uv run --no-sync uvicorn flows_gateway:app --no-access-log --host 0.0.0.0 --port 8001 --workers 1 --timeout-graceful-shutdown 10"]
     environment:
       CI: "true"
+      FLOWS_USER_RUNS: "2"
+      FLOWS_RUN_SECONDS: "1800"
       FLOWS_ENV: prod
       DEER_FLOW_PROJECT_ROOT: /app
       DEER_FLOW_HOME: /app/backend/.deer-flow
@@ -78,6 +81,7 @@ services:
       - ./extensions_config.json:/app/backend/extensions_config.json
       - ../data/prod/runtime:/app/backend/.deer-flow
       - ../data/prod/cache:/flows-cache
+      - ../data/prod/audit:/flows-audit
       - ../data/prod/export:/export
     depends_on:
       postgres: {condition: service_healthy}

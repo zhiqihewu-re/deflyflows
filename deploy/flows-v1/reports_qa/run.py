@@ -24,6 +24,9 @@ services['gateway']['volumes'][0]=str(root/'data/dev/releases'/rev/'skills').rep
 spec['networks']={'default':{'internal':True}}
 services['reports-bridge']['volumes'][0]['source']=(root.parent/'reports/data/development/secrets/saas-demo.secret').as_posix()
 services['reports-bridge']['networks']=['default','egress']
+for service in ('gateway','reports-bridge'):
+    vols=services[service]['volumes']
+    services[service]['volumes']=[v.replace('../data/dev/releases/${RELEASE_SHA:?build-first}',(root/'data/dev/releases'/rev).as_posix()) if isinstance(v,str) else v for v in vols]
 spec['networks']['egress']={}
 shutil.copy(Path(__file__).parent/'mock.py',wd/'mock.py')
 (wd/'qa.yml').write_text(yaml.safe_dump(spec))
