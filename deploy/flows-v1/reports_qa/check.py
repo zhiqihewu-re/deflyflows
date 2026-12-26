@@ -1,3 +1,4 @@
+live=globals().get("live",False)
 import httpx,uuid,json,time,secrets,concurrent.futures
 from pathlib import Path
 base='http://127.0.0.1:8001'
@@ -15,7 +16,7 @@ thread=a.post('/api/threads',json={}).json()['thread_id']
 url='/api/threads/'+thread
 pdf=b'%PDF-1.4\n'
 offsets=[]
-for n,s in enumerate([b'<</Type/Catalog/Pages 2 0 R>>',b'<</Type/Pages/Count 1/Kids[3 0 R]>>',b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Resources<<>>/Contents 4 0 R>>',b'<</Length 15>>\nstream\n0 0 30 30 re f\nendstream'],1):
+for n,s in enumerate([b'<</Type/Catalog/Pages 2 0 R>>',b'<</Type/Pages/Count 1/Kids[3 0 R]>>',b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>/Contents 4 0 R>>',b'<</Length 40>>\nstream\nBT /F1 12 Tf 20 50 Td (NATIVE_42) Tj ET\nendstream'],1):
     offsets.append(len(pdf))
     pdf+=f'{n} 0 obj\n'.encode()+s+b'\nendobj\n'
 start=len(pdf)
@@ -31,7 +32,7 @@ with concurrent.futures.ThreadPoolExecutor(1) as pool:
         if run.done():break
         for ask in a.get(url+'/tool-approvals').json()['requests']:
             print('approval',ask['actions'][0]['tool_name'],flush=True)
-            assert 'reports_sandbox' in str(ask)
+            assert ('reports_review' if live else 'reports_sandbox') in str(ask)
             answers=[dict(request_id=x['request_id'],tool_call_id=x['tool_call_id'],option_id='approve') for x in ask['actions']]
             response=a.post(url+'/runs/'+ask['run_id']+'/tool-approvals/'+ask['request_id'],json={'responses':answers})
             print('approval-response',response.status_code,response.text[:120],flush=True)
@@ -46,9 +47,10 @@ for path in obj['artifacts']:
     print('download',path,f.status_code,len(f.content))
     f.raise_for_status()
     if path.endswith('.pdf'):assert f.content.startswith(b'%PDF')
+    elif live:assert not f.json()["sandbox"] and f.json()["result"]["overall_status"]=="fail"
     else:assert f.json()['sandbox'] and f.json()['simulated_result']['status']=='completed'
 assert 'Task Succeeded' in result.text
-assert 'reports_sandbox' in result.text
+assert ('reports_review' if live else 'reports_sandbox') in result.text
 second=a.post('/api/threads',json={}).json()['thread_id']
 for path in obj['artifacts']:
     wrong=a.get('/api/threads/'+second+'/artifacts/'+path.lstrip('/'))
@@ -61,6 +63,18 @@ owner=a.get(auth+'me').json()['id']
 def rt(t):
     return SimpleNamespace(context={'thread_id':t,'user_id':owner},config={})
 async def repeat():
+    if live:
+        from reports_tool import reports_review,native_pdf_text
+        child=rt(thread)
+        child.context.update(is_subagent=True,agent_id='reports',tool_approval_mode='ask')
+        assert 'task_id' not in await reports_review.coroutine(rt(thread),'probe.pdf','submit')
+        for action in ('status','submit'):
+            out=json.loads(await reports_review.coroutine(child,'probe.pdf',action))
+            assert set(out['files'])==set(obj['artifacts'])
+        direct=json.loads(await native_pdf_text.coroutine(rt(thread),'probe.pdf'))
+        assert 'NATIVE_42' in direct['text'] and direct['source_sha256']==out['source_sha256']
+        print('PASS native extraction, SHA256, ownership, status and duplicate protection')
+        return
     run=reports_sandbox.coroutine
     denied=await run(rt(second),'probe.pdf')
     assert 'task_id' not in denied

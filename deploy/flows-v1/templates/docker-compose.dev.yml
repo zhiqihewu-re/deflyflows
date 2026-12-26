@@ -56,6 +56,7 @@ services:
     command: [".venv/bin/python","-B","-m","uvicorn","reports_bridge:app","--host","0.0.0.0","--port","8090","--no-access-log"]
     environment:
       FLOWS_ENV: dev
+      FLOWS_REPORTS_TOKEN: ${FLOWS_REPORTS_TOKEN:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -84,6 +85,7 @@ services:
       FLOWS_USER_RUNS: "2"
       FLOWS_RUN_SECONDS: "1800"
       FLOWS_ENV: dev
+      FLOWS_REPORTS_TOKEN: ${FLOWS_REPORTS_TOKEN:-}
       DEER_FLOW_PROJECT_ROOT: /app
       DEER_FLOW_HOME: /app/backend/.deer-flow
       DEER_FLOW_CONFIG_PATH: /app/backend/config.yaml
