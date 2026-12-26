@@ -51,11 +51,15 @@ def _thinking_enabled(*sources: Any) -> bool:
     for source in sources:
         if not isinstance(source, dict):
             continue
+        if source.get("enable_thinking") is True:
+            return True
         thinking = source.get("thinking")
         if isinstance(thinking, dict) and thinking.get("type") == "enabled":
             return True
         extra_body = source.get("extra_body")
         if isinstance(extra_body, dict):
+            if extra_body.get("enable_thinking") is True:
+                return True
             nested = extra_body.get("thinking")
             if isinstance(nested, dict) and nested.get("type") == "enabled":
                 return True

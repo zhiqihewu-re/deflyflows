@@ -30,6 +30,7 @@ export interface Model {
   description?: string | null;
   /** Configured context capacity; optional so an older Gateway still loads. */
   context_window?: number | null;
+  supports_tool_calling?: boolean | null;
   /** @deprecated derived from `reasoning`; kept for older Gateways. */
   supports_thinking?: boolean;
   /** @deprecated derived from `reasoning`; kept for older Gateways. */

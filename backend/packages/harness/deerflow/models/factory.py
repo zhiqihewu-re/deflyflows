@@ -34,6 +34,7 @@ _MODEL_METADATA_FIELDS: frozenset[str] = frozenset(
         "when_thinking_enabled",
         "when_thinking_disabled",
         "thinking",
+        "supports_tool_calling",
         "supports_vision",
         # Runtime/UI metadata used to size the context indicator. Provider
         # clients do not accept this as a model-constructor argument.
@@ -298,6 +299,8 @@ def _apply_contract_thinking_settings(
         _merge_thinking_payload(settings, payload)
     elif model_config.when_thinking_disabled is not None:
         _merge_thinking_payload(settings, model_config.when_thinking_disabled)
+        if (model_config.when_thinking_disabled.get("extra_body") or {}).get("enable_thinking") is False:
+            requested_reasoning_effort = None
         if contract.effort is not None and contract.effort.path == "reasoning_effort" and model_config.when_thinking_disabled.get("reasoning_effort") == "none":
             requested_reasoning_effort = None
     else:

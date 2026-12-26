@@ -28,6 +28,14 @@ const legacyThinking = model({
 
 const legacyPlain = model({});
 
+it("separates delegation from thinking", () => {
+  const tools = model({ supports_tool_calling: true });
+  expect(getResolvedMode("ultra", tools)).toBe("ultra");
+  expect(getResolvedMode("pro", tools)).toBe("flash");
+  expect(getResolvedMode("ultra", legacyPlain)).toBe("flash");
+  expect(getResolvedMode("ultra", { ...legacyThinking, supports_tool_calling: false })).toBe("pro");
+});
+
 const glm = model({
   supports_thinking: true,
   supports_reasoning_effort: true,

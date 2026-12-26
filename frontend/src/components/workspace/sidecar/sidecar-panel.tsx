@@ -68,6 +68,7 @@ import {
 } from "@/core/messages/human-input";
 import { useModels } from "@/core/models/hooks";
 import {
+  canDelegate,
   getResolvedMode,
   isThinkingRequired,
   reasoningEffortForMode,
@@ -951,6 +952,7 @@ function SidecarModeMenu({
                 ? "text-accent-foreground"
                 : "text-muted-foreground/65",
             )}
+            disabled={!supportThinking}
             onSelect={() => onModeSelect("pro")}
           >
             <div className="flex flex-col gap-2">
@@ -964,7 +966,7 @@ function SidecarModeMenu({
                 {t.inputBox.proMode}
               </div>
               <div className="pl-7 text-xs">
-                {t.inputBox.proModeDescription}
+                {supportThinking ? t.inputBox.proModeDescription : t.inputBox.proUnavailable}
               </div>
             </div>
             {mode === "pro" ? (
@@ -979,6 +981,7 @@ function SidecarModeMenu({
                 ? "text-accent-foreground"
                 : "text-muted-foreground/65",
             )}
+            disabled={!canDelegate(model)}
             onSelect={() => onModeSelect("ultra")}
           >
             <div className="flex flex-col gap-2">
@@ -994,7 +997,7 @@ function SidecarModeMenu({
                 </div>
               </div>
               <div className="pl-7 text-xs">
-                {t.inputBox.ultraModeDescription}
+                {canDelegate(model) ? supportThinking ? t.inputBox.ultraModeDescription : t.inputBox.delegateOnly : t.inputBox.ultraUnavailable}
               </div>
             </div>
             {mode === "ultra" ? (

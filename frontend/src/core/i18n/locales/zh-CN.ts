@@ -713,6 +713,9 @@ export const zhCN: Translations = {
     proMode: "Pro",
     proModeDescription: "思考、计划再执行，获得更精准的结果，可能需要更多时间",
     ultraMode: "Ultra",
+    proUnavailable: "当前模型未配置思考能力，请切换模型。",
+    ultraUnavailable: "当前模型未启用子智能体协作，请切换模型。",
+    delegateOnly: "可计划并委派子智能体，当前模型不开启思考。",
     ultraModeDescription:
       "继承自 Pro 模式，可调用子代理分工协作，适合复杂多步骤任务，能力最强",
     reasoningEffort: "推理深度",

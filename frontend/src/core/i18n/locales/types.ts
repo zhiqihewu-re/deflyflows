@@ -664,6 +664,9 @@ export interface Translations {
     proMode: string;
     proModeDescription: string;
     ultraMode: string;
+    proUnavailable: string;
+    ultraUnavailable: string;
+    delegateOnly: string;
     ultraModeDescription: string;
     reasoningEffort: string;
     reasoningEffortMinimal: string;

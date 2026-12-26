@@ -108,6 +108,10 @@ export function resolveReasoningEffort(
   return effort.default ?? undefined;
 }
 
+export function canDelegate(model: Model | null | undefined): boolean {
+  return model?.supports_tool_calling ?? supportsThinking(model);
+}
+
 /**
  * Clamp a chat mode to what the model supports: no thinking mode on a model
  * without thinking, and never `flash` on a model whose thinking is required.
@@ -116,6 +120,10 @@ export function getResolvedMode(
   mode: InputMode | undefined,
   model: Model | null | undefined,
 ): InputMode {
+  if (mode === "ultra") {
+    if (canDelegate(model)) return "ultra";
+    mode = "pro";
+  }
   const { thinking } = getReasoningCapabilities(model);
   if (thinking === "unsupported") {
     return "flash";

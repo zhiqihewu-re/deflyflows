@@ -764,6 +764,9 @@ export const enUS: Translations = {
     proModeDescription:
       "Reasoning, planning and executing, get more accurate results, may take more time",
     ultraMode: "Ultra",
+    proUnavailable: "Choose a model with thinking enabled.",
+    ultraUnavailable: "Choose a model with delegation enabled.",
+    delegateOnly: "Plan and delegate without thinking mode.",
     ultraModeDescription:
       "Pro mode with subagents to divide work; best for complex multi-step tasks",
     reasoningEffort: "Reasoning Effort",

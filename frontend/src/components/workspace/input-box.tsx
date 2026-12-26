@@ -88,6 +88,7 @@ import {
 import { useModels } from "@/core/models/hooks";
 import {
   getReasoningEffortOptions,
+  canDelegate,
   getResolvedMode,
   type InputMode,
   isThinkingRequired,
@@ -3945,6 +3946,7 @@ export function InputBox({
                             ? "text-accent-foreground"
                             : "text-muted-foreground/65",
                         )}
+                        disabled={!supportThinking}
                         onSelect={() => handleModeSelect("pro")}
                       >
                         <div className="flex flex-col gap-2">
@@ -3959,7 +3961,7 @@ export function InputBox({
                             {t.inputBox.proMode}
                           </div>
                           <div className="pl-7 text-xs">
-                            {t.inputBox.proModeDescription}
+                            {supportThinking ? t.inputBox.proModeDescription : t.inputBox.proUnavailable}
                           </div>
                         </div>
                         {context.mode === "pro" ? (
@@ -3974,6 +3976,7 @@ export function InputBox({
                             ? "text-accent-foreground"
                             : "text-muted-foreground/65",
                         )}
+                        disabled={!canDelegate(selectedModel)}
                         onSelect={() => handleModeSelect("ultra")}
                       >
                         <div className="flex flex-col gap-2">
@@ -3993,7 +3996,7 @@ export function InputBox({
                             </div>
                           </div>
                           <div className="pl-7 text-xs">
-                            {t.inputBox.ultraModeDescription}
+                            {canDelegate(selectedModel) ? supportThinking ? t.inputBox.ultraModeDescription : t.inputBox.delegateOnly : t.inputBox.ultraUnavailable}
                           </div>
                         </div>
                         {context.mode === "ultra" ? (
