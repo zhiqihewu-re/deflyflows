@@ -90,6 +90,7 @@ class RequestAudit:
 async def admit(manager, uid, key, create):
     if not enabled or not uid:
         return await create()
+    uid = str(uid)
     # One event loop. Account for requests suspended inside durable admission too.
     active = [r for r in manager._runs.values() if r.user_id == uid and not r.store_only
               and (r.status.value in ("pending", "running") or (r.task and not r.task.done()))]
@@ -116,9 +117,9 @@ def watch(manager, record):
     async def expire():
         if task.done():
             return
-        await asyncio.to_thread(audit, "flows_limit", **fields, reason="deadline")
+        spawn(asyncio.to_thread(audit, "flows_limit", **fields, reason="deadline"))
         try:
-            await manager.cancel(record.run_id)
+            await asyncio.wait_for(manager.cancel(record.run_id), timeout=5)
         finally:
             if not task.done():
                 task.cancel()
@@ -129,6 +130,8 @@ def watch(manager, record):
         timer.cancel()
         spawn(asyncio.to_thread(audit, "flows_run", **fields, status=record.status.value,
                                 ms=round((time.monotonic()-start)*1000),
-                                reason="error" if record.error else None))
+                                reason="token_capped" if record.stop_reason == "token_capped" else ("error" if record.error else None),
+                                models=[actor(name) for name in record.token_usage_by_model],
+                                tokens=sum(usage.get("total_tokens", 0) or 0 for usage in record.token_usage_by_model.values())))
 
     task.add_done_callback(finished)

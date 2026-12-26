@@ -31,6 +31,8 @@ services:
     image: redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?initialize-first}
+    # Never carry the previous redis-owned config into a fresh entrypoint.
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
     command: ["sh","-ec",'umask 077; printf "requirepass %s\nappendonly yes\n" "$$REDISCLI_AUTH" >/tmp/flows.conf; chown redis:redis /tmp/flows.conf; exec /usr/local/bin/docker-entrypoint.sh redis-server /tmp/flows.conf']
     volumes:
       - redis:/data

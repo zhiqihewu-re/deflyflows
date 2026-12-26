@@ -318,6 +318,9 @@ def _load_skill_archive_member(actual_skill_path: Path, skill_file_path: str, in
     if content is None:
         raise HTTPException(status_code=404, detail=f"File '{internal_path}' not found in skill archive")
     mime_type, _ = mimetypes.guess_type(internal_path)
+    # Slim images can lack the system MIME database.
+    if Path(internal_path).suffix.lower() in {".xhtml", ".xht"}:
+        mime_type = "application/xhtml+xml"
     return content, mime_type
 
 
@@ -335,6 +338,9 @@ def _read_artifact_payload(actual_path: Path, path: str, download: bool) -> tupl
     if not actual_path.is_file():
         raise HTTPException(status_code=400, detail=f"Path is not a file: {path}")
     mime_type, _ = mimetypes.guess_type(actual_path)
+    # Slim images can lack the system MIME database.
+    if Path(actual_path).suffix.lower() in {".xhtml", ".xht"}:
+        mime_type = "application/xhtml+xml"
     # Active content / explicit download is streamed by FileResponse — no read here.
     if download or _is_active_content_mime_type(mime_type):
         return ("file", mime_type)

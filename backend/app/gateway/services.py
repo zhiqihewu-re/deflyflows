@@ -3468,7 +3468,7 @@ async def start_run_reporting_reuse(
 
                 from app.gateway import flows_controls
 
-                record = await flows_controls.admit(run_mgr, owner_user_id, idempotency_key, admit_run)
+                record = await flows_controls.admit(run_mgr, owner_user_id or getattr(user, "id", None), idempotency_key, admit_run)
 
                 # Reading the shared flag here is safe only because
                 # goal_thread_lock keeps a same-worker retry on this thread out
