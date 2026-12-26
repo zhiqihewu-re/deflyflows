@@ -83,7 +83,7 @@ services:
     environment:
       CI: "true"
       FLOWS_USER_RUNS: "2"
-      FLOWS_RUN_SECONDS: "1800"
+      FLOWS_RUN_SECONDS: "3600"
       FLOWS_ENV: dev
       FLOWS_REPORTS_TOKEN: ${FLOWS_REPORTS_TOKEN:-}
       DEER_FLOW_PROJECT_ROOT: /app
