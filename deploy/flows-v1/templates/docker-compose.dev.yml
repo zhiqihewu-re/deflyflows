@@ -1,0 +1,136 @@
+name: flows-dev
+x-base: &base
+  restart: "no"
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "4"
+  labels:
+    flows.environment: dev
+services:
+  postgres:
+    <<: *base
+    image: postgres@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD:?initialize-first}
+      POSTGRES_DB: flows_dev
+      FLOWS_DB_ROLE: flows_dev_app
+      FLOWS_APP_PASSWORD: ${PG_APP_PASSWORD:?initialize-first}
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-flows.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'PGPASSWORD="$$FLOWS_APP_PASSWORD" psql -h 127.0.0.1 -U "$$FLOWS_DB_ROLE" -d "$$POSTGRES_DB" -Atqc "select 1" | grep -qx 1']
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  redis:
+    <<: *base
+    image: redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?initialize-first}
+    command: ["sh","-ec",'umask 077; printf "requirepass %s\nappendonly yes\n" "$$REDISCLI_AUTH" >/tmp/flows.conf; chown redis:redis /tmp/flows.conf; exec /usr/local/bin/docker-entrypoint.sh redis-server /tmp/flows.conf']
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  frontend:
+    <<: *base
+    image: flows-web:${RELEASE_SHA:?build-first}
+    pull_policy: never
+    environment:
+      DEER_FLOW_INTERNAL_GATEWAY_BASE_URL: http://gateway:8001
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?initialize-first}
+  gateway:
+    <<: *base
+    image: flows-api:${RELEASE_SHA:?build-first}
+    pull_policy: never
+    init: true
+    working_dir: /app
+    stop_grace_period: 90s
+    command: ["sh","-ec","cd backend && PYTHONPATH=. exec uv run --no-sync uvicorn flows_gateway:app --no-access-log --host 0.0.0.0 --port 8001 --workers 1 --timeout-graceful-shutdown 10"]
+    environment:
+      CI: "true"
+      FLOWS_ENV: dev
+      DEER_FLOW_PROJECT_ROOT: /app
+      DEER_FLOW_HOME: /app/backend/.deer-flow
+      DEER_FLOW_CONFIG_PATH: /app/backend/config.yaml
+      DEER_FLOW_EXTENSIONS_CONFIG_PATH: /app/backend/extensions_config.json
+      DATABASE_URL: postgresql://flows_dev_app:${PG_APP_PASSWORD:?initialize-first}@postgres:5432/flows_dev
+      DEER_FLOW_STREAM_BRIDGE_REDIS_URL: redis://:${REDIS_PASSWORD:?initialize-first}@redis:6379/0
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?initialize-first}
+      DEER_FLOW_INTERNAL_AUTH_TOKEN: ${DEER_FLOW_INTERNAL_AUTH_TOKEN:?initialize-first}
+      DEER_FLOW_CREDENTIALS_KEY: ${DEER_FLOW_CREDENTIALS_KEY:?initialize-first}
+      AUTH_TRUSTED_PROXIES: nginx
+      DEER_FLOW_CHANNELS_LANGGRAPH_URL: http://gateway:8001/api
+      DEER_FLOW_CHANNELS_GATEWAY_URL: http://gateway:8001
+      NO_PROXY: "localhost,127.0.0.1,::1,gateway,frontend,redis,postgres,nginx"
+      PYTHONDONTWRITEBYTECODE: "1"
+      XDG_CACHE_HOME: /flows-cache
+    volumes:
+      - ../data/dev/releases/${RELEASE_SHA:?build-first}/skills:/app/skills:ro
+      - ./config.yaml:/app/backend/config.yaml:ro
+      - ./extensions_config.json:/app/backend/extensions_config.json
+      - ./work/runtime:/app/backend/.deer-flow
+      - ./work/cache:/flows-cache
+      - ./work/export:/export
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready',timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 30s
+  worker:
+    <<: *base
+    image: flows-export:${RELEASE_SHA:?build-first}
+    pull_policy: never
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 40
+    environment:
+      FLOWS_ENV: dev
+    volumes:
+      - ./work/export:/export
+    healthcheck:
+      test: ["CMD","python","-c","import time,pathlib; assert time.time()-pathlib.Path('/export/heartbeat').stat().st_mtime<30"]
+      interval: 10s
+      retries: 6
+  nginx:
+    <<: *base
+    image: flows-edge:${RELEASE_SHA:?build-first}
+    pull_policy: never
+    ports:
+      - "127.0.0.1:${WEB_PORT:?initialize-first}:2026"
+    environment:
+      ALLOWED_AUTHORITY: "flows-dev.localhost:${WEB_PORT:?initialize-first}"
+      NGINX_ENVSUBST_FILTER: "^ALLOWED_AUTHORITY$$"
+    depends_on:
+      gateway: {condition: service_healthy}
+      frontend: {condition: service_started}
+  objects:
+    <<: *base
+    profiles: ["s3"]
+    image: ${S3_IMAGE:-chrislusf/seaweedfs:latest}
+    command: ["mini","-dir=/data","-admin.allowInsecureBind=false","-webdav.allowInsecureBind=false"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_LOCAL_USER:?initialize-first}
+      AWS_SECRET_ACCESS_KEY: ${S3_LOCAL_PASSWORD:?initialize-first}
+      S3_BUCKET: flows-dev-artifacts
+    volumes:
+      - objects:/data
+volumes:
+  pg: {}
+  redis: {}
+  objects: {}
