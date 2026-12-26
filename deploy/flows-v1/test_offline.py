@@ -32,7 +32,7 @@ def main():
         for e in ['prod','dev']:
             base=root/e
             y=f.yaml.safe_load((base/f.names(e)[1]).read_text(encoding='utf8'))
-            assert len(y['services'])==7 and y['services']['worker']['network_mode']=='none'
+            assert len(y['services'])==(8 if e=='dev' else 7) and y['services']['worker']['network_mode']=='none'
             assert y['services']['nginx']['ports'][0].startswith('127.0.0.1:')
             assert f.environment(root,e)['DEER_FLOW_CREDENTIALS_KEY'].endswith('=')
             assert f.yaml.safe_load((base/'config.yaml').read_text(encoding='utf8'))['database']['postgres_url']=='$DATABASE_URL'

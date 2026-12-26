@@ -7,7 +7,7 @@ import datetime
 KIT=Path(__file__).resolve().parent
 T=KIT/'templates'
 OPS='deploy/flows-v1'
-FILES=['ops.py','wheel_cache.py','templates/offline.Dockerfile','templates/web.Dockerfile','templates/api.Dockerfile','templates/flows_gateway.py','templates/create_user.py','flows.py','test_offline.py','templates/docker-compose.yml','templates/docker-compose.dev.yml',
+FILES=['reports_config.py','templates/reports_tool.py','templates/reports_bridge.py','ops.py','wheel_cache.py','templates/offline.Dockerfile','templates/web.Dockerfile','templates/api.Dockerfile','templates/flows_gateway.py','templates/create_user.py','flows.py','test_offline.py','templates/docker-compose.yml','templates/docker-compose.dev.yml',
        'templates/init-db.sh','templates/.env','templates/.env.dev','templates/worker.py']
 KEYS=['PG_ADMIN_PASSWORD','PG_APP_PASSWORD','REDIS_PASSWORD','BETTER_AUTH_SECRET',
       'AUTH_JWT_SECRET','DEER_FLOW_INTERNAL_AUTH_TOKEN','DEER_FLOW_CREDENTIALS_KEY',
