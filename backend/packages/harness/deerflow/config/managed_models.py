@@ -310,7 +310,6 @@ class ManagedModelStore:
                     raise ManagedModelInputError("Invalid model capability overrides") from None
             saved = config.model_copy(update={"api_key": secret, "display_name": display_name, "revision": uuid4().hex})
             saved.connection_id = None
-            saved.detected = previous.detected if previous and saved.verified else {}
             records = [saved if item.name == saved.name else item for item in records] if previous else [*records, saved]
             # Compatibility for native save/import callers. Never let an
             # untrusted connection_id redirect a credential to another host.
@@ -333,7 +332,13 @@ class ManagedModelStore:
             saved.connection_id = link.id
             saved.favorite = bool(previous and previous.favorite)
             saved.preferred = bool(previous and previous.preferred and saved.enabled)
-            saved.verified = bool(previous and previous.verified and previous.model == saved.model and previous.api_key == secret)
+            same_target = previous and (previous.model, previous.provider, previous.base_url, previous.api_key) == (
+                saved.model, saved.provider, saved.base_url, secret
+            )
+            saved.verified = bool(same_target and previous.verified)
+            saved.detected = dict(previous.detected) if same_target else {}
+            if previous and not same_target:
+                saved.overrides = {}
             self._commit(links, records)
             return saved
 

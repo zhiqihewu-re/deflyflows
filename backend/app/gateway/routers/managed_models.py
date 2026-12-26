@@ -334,7 +334,7 @@ def _center():
     effective = {x.name: x for x in config.models}
     def info(x):
         active = effective.get(x.name) if x.name in config._managed_model_names else None
-        return x.public() | {"tools": bool(active and active.supports_tool_calling),
+        return x.public() | {"tools": bool(active and (active.supports_tool_calling if active.supports_tool_calling is not None else active.supports_thinking)),
                              "effort": bool(active and active.supports_reasoning_effort),
                              "thinking": bool(active and active.supports_thinking),
                              "vision": bool(active and active.supports_vision),
@@ -485,6 +485,7 @@ async def change_center(request: Request, body: CenterAction):
                 for m in bindings:
                     m.enabled = m.preferred = m.verified = False
                     m.detected = {}
+                    m.overrides = {}
         elif a == "sync":
             x.error = error
             if not error:
