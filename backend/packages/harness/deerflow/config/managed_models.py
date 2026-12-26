@@ -289,15 +289,19 @@ class ManagedModelStore:
                 except ValueError:
                     raise ManagedModelInputError("Invalid model capability overrides") from None
             saved = config.model_copy(update={"api_key": secret, "display_name": display_name, "revision": uuid4().hex})
+            saved.connection_id = None
             records = [saved if item.name == saved.name else item for item in records] if previous else [*records, saved]
             # Compatibility for native save/import callers. Never let an
             # untrusted connection_id redirect a credential to another host.
             link = next((x for x in links if x.id == (previous.connection_id if previous else None)), None)
             if link and (link.provider, link.base_url, link.api_key) != (saved.provider, saved.base_url, secret):
                 if sum(x.connection_id == link.id for x in records if x.name != saved.name):
-                    raise ManagedModelInputError("Edit shared credentials in Connections")
-                link.provider, link.base_url, link.api_key = saved.provider, saved.base_url, secret
-                link.catalog, link.synced, link.error, link.revision = [], None, None, uuid4().hex
+                    # Legacy edit addresses one model. Detach it instead of
+                    # changing credentials on its siblings.
+                    link = None
+                else:
+                    link.provider, link.base_url, link.api_key = saved.provider, saved.base_url, secret
+                    link.catalog, link.synced, link.error, link.revision = [], None, None, uuid4().hex
             if link is None:
                 link = next((x for x in links if (x.provider, x.base_url, x.api_key) ==
                              (saved.provider, saved.base_url, secret)), None)
