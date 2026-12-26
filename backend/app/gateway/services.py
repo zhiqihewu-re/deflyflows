@@ -3466,7 +3466,9 @@ async def start_run_reporting_reuse(
                         # a different request for the run already admitted.
                         raise HTTPException(status_code=409, detail="Idempotency-Key already used with a different request") from exc
 
-                record = await admit_run()
+                from app.gateway import flows_controls
+
+                record = await flows_controls.admit(run_mgr, owner_user_id, idempotency_key, admit_run)
 
                 # Reading the shared flag here is safe only because
                 # goal_thread_lock keeps a same-worker retry on this thread out
@@ -3551,6 +3553,7 @@ async def start_run_reporting_reuse(
                     # Once resume persistence succeeds, keep task attachment
                     # await-free so cancellation cannot strand a pending row.
                     record.task = asyncio.create_task(worker)
+                    flows_controls.watch(run_mgr, record)
                     if producer_lease_started:
                         transfer_producer_lease = _declared_bridge_method(
                             bridge,

@@ -10,22 +10,10 @@ from app.gateway.routers.auth import require_session_source
 ROOT = Path("/export")
 ENV = os.environ["FLOWS_ENV"]
 
-@app.middleware("http")
-async def trace(request: Request, call_next):
-    start = time.monotonic()
-    rid = request.headers.get("x-request-id", "")
-    if len(rid) != 32 or not all(c in "0123456789abcdef" for c in rid):
-        rid = uuid.uuid4().hex
-    status = 500
-    try:
-        response = await call_next(request)
-        status = response.status_code
-        return response
-    finally:
-        route = getattr(request.scope.get("route"), "path", "unknown")
-        print(json.dumps(dict(event="flows_request", env=ENV, utc=time.time(), request_id=rid,
-             route=route, method=request.method, status=status, ms=round((time.monotonic()-start)*1000),
-             actor=getattr(request.state, "flows_actor", None))), flush=True)
+from app.gateway.flows_controls import RequestAudit, configure
+
+configure()
+app.add_middleware(RequestAudit)
 
 async def owner(request):
     user = await get_current_user_from_request(request)

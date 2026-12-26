@@ -78,6 +78,8 @@ services:
     command: ["sh","-ec","cd backend && PYTHONPATH=. exec uv run --no-sync uvicorn flows_gateway:app --no-access-log --host 0.0.0.0 --port 8001 --workers 1 --timeout-graceful-shutdown 10"]
     environment:
       CI: "true"
+      FLOWS_USER_RUNS: "2"
+      FLOWS_RUN_SECONDS: "1800"
       FLOWS_ENV: dev
       DEER_FLOW_PROJECT_ROOT: /app
       DEER_FLOW_HOME: /app/backend/.deer-flow
@@ -100,6 +102,7 @@ services:
       - ./extensions_config.json:/app/backend/extensions_config.json
       - ./work/runtime:/app/backend/.deer-flow
       - ./work/cache:/flows-cache
+      - ../data/dev/audit:/flows-audit
       - ./work/export:/export
     depends_on:
       postgres: {condition: service_healthy}
