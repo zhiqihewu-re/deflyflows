@@ -55,8 +55,9 @@ const jetbrainsMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "DeerFlow",
-  description: "A LangChain-based framework for building super agents.",
+  title: "Defly Flows",
+  description: "Defly Flows · 对话、核对与交付",
+  icons: { icon: "/defly.svg", apple: "/defly.svg" },
 };
 
 export default function RootLayout({

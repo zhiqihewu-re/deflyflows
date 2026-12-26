@@ -22,6 +22,7 @@ import {
 import Link from "next/link";
 import { type ComponentType, type ReactNode } from "react";
 
+import { DeflyBrand } from "@/components/defly";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -76,32 +77,6 @@ type HeaderNavGroup = {
   eyebrow: string;
   items: HeaderNavItem[];
 };
-
-function DeerFlowMark({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={cn("size-5 shrink-0", className)}
-    >
-      <path
-        d="M4.5 18.5C7.2 16.5 9.6 16.5 12 18C14.4 19.5 16.8 19.5 19.5 17.5"
-        stroke="var(--df-accent)"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
-      <path
-        d="M12 15.25V10.5M12 10.5L7.5 6.5M12 10.5L16.5 6.5M9.5 8.25L8 4.5M14.5 8.25L16 4.5"
-        stroke="currentColor"
-        strokeWidth="1.65"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="12" cy="5.25" r="1.35" fill="var(--df-accent)" />
-    </svg>
-  );
-}
 
 function getHeaderCopy(locale: LandingLocale, docsLang: LandingDocsLang) {
   const isZh = locale === "zh-CN";
@@ -294,15 +269,7 @@ export function Header({
   const resolvedHomeURL = homeURL ?? "/";
   const isExternalHome = /^https?:\/\//i.test(resolvedHomeURL);
 
-  const brandContent = (
-    <>
-      <DeerFlowMark className="size-5 text-[var(--df-ink)] sm:size-[22px]" />
-      <span className="font-landing-serif text-lg font-medium tracking-[-0.02em] whitespace-nowrap text-[var(--df-ink)] sm:text-[21px]">
-        DeerFlow
-      </span>
-    </>
-  );
-
+  const brandContent = <DeflyBrand />;
   return (
     <header
       lang={activeLocale}

@@ -75,13 +75,10 @@ test("the default layout pins new chat first and keeps the shipped product order
   expect(keys(primary)).toEqual([
     "new-chat",
     "search",
-    "chats",
-    "agents",
-    "scheduled-tasks",
-    "usage",
     "capabilities",
+    "usage",
   ]);
-  expect(more).toEqual([]);
+  expect(keys(more)).toEqual(["chats", "agents", "scheduled-tasks"]);
 });
 
 test("moving an item into more removes it from the primary group", () => {

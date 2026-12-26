@@ -1,71 +1,30 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo } from "react";
 
+import { DeflyMark } from "@/components/defly";
 import { useI18n } from "@/core/i18n/hooks";
+import { flowCopy } from "@/core/i18n/locales/flows";
 import { cn } from "@/lib/utils";
 
-import { AuroraText } from "../ui/aurora-text";
-
-let waved = false;
-
-function WelcomeDescription({ children }: { children: string }) {
-  return (
-    <p className="max-w-full text-wrap break-words whitespace-pre-line">
-      {children}
-    </p>
-  );
-}
-
-export function Welcome({
-  className,
-  mode,
-}: {
-  className?: string;
-  mode?: "ultra" | "pro" | "thinking" | "flash";
-}) {
-  const { t } = useI18n();
-  const searchParams = useSearchParams();
-  const isUltra = useMemo(() => mode === "ultra", [mode]);
-  const colors = useMemo(() => {
-    if (isUltra) {
-      return ["#efefbb", "#e9c665", "#e3a812"];
-    }
-    return ["var(--color-foreground)"];
-  }, [isUltra]);
-  useEffect(() => {
-    waved = true;
-  }, []);
+export function Welcome({ className }: { className?: string; mode?: string }) {
+  const { locale, t } = useI18n();
+  const skill = useSearchParams().get("mode") === "skill";
   return (
     <div
       className={cn(
-        "mx-auto flex w-full max-w-full flex-col items-center justify-center gap-2 px-4 py-4 text-center sm:px-8",
+        "flex flex-col items-center gap-4 px-4 pb-3 text-center",
         className,
       )}
     >
-      <div className="max-w-full text-2xl font-bold">
-        {searchParams.get("mode") === "skill" ? (
-          `✨ ${t.welcome.createYourOwnSkill} ✨`
-        ) : (
-          <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
-            <div className={cn("inline-block", !waved ? "animate-wave" : "")}>
-              {isUltra ? "🚀" : "👋"}
-            </div>
-            <AuroraText colors={colors}>{t.welcome.greeting}</AuroraText>
-          </div>
-        )}
-      </div>
-      {searchParams.get("mode") === "skill" ? (
-        <div className="text-muted-foreground max-w-full text-sm">
-          <WelcomeDescription>
-            {t.welcome.createYourOwnSkillDescription}
-          </WelcomeDescription>
-        </div>
-      ) : (
-        <div className="text-muted-foreground max-w-full text-sm">
-          <WelcomeDescription>{t.welcome.description}</WelcomeDescription>
-        </div>
+      <DeflyMark size={48} />
+      <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+        {skill ? t.welcome.createYourOwnSkill : flowCopy[locale].greeting}
+      </h1>
+      {skill && (
+        <p className="text-muted-foreground text-sm">
+          {t.welcome.createYourOwnSkillDescription}
+        </p>
       )}
     </div>
   );

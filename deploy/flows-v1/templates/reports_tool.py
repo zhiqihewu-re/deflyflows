@@ -35,6 +35,28 @@ def read_upload(folder, filename):
     return data
 
 
+def review_inputs(folder, filename, additional_filenames):
+    names = [filename, *(additional_filenames or [])]
+    if len(names) > 10:
+        raise ValueError()
+    parts, members, total = [], [], 0
+    for name in names:
+        data = read_upload(folder, name)
+        digest = hashlib.sha256(data).hexdigest()
+        total += len(data)
+        if total > 25 * 1024**2 or digest in members:
+            raise ValueError()
+        parts.append(data)
+        members.append(digest)
+    # Retain legacy single-file receipts; reordering a volume must not bill twice.
+    key = members[0] if len(members) == 1 else hashlib.sha256(("bundle:" + ",".join(sorted(members))).encode()).hexdigest()
+    return parts, members, key, [name.removeprefix(PREFIX) for name in names]
+
+
+def has_real_review(folder):
+    return folder.is_symlink() or (folder.exists() and any(folder.iterdir()))
+
+
 def publish(folder, payload, digest):
     task = str(uuid.UUID(payload["task_id"]))
     result = payload["result"]
@@ -63,6 +85,8 @@ async def reports_sandbox(runtime: Runtime, filename: str) -> str:
     if not owner or not thread:
         return "无法确认当前用户或会话，已拒绝。"
     paths = get_paths()
+    if await asyncio.to_thread(has_real_review, paths.thread_dir(thread, user_id=owner) / ".reports-review"):
+        return "本会话已有真实审查，不能混入模拟任务。查询请用 reports_status，沙箱测试请使用独立会话。"
     uploads = paths.sandbox_uploads_dir(thread, user_id=owner)
     outputs = paths.sandbox_outputs_dir(thread, user_id=owner)
     try:
@@ -97,16 +121,18 @@ def private_write(path, data):
     Path(f.name).replace(path)
 
 
-def review_files(outputs, reply, digest):
+def review_files(outputs, reply, digest, members):
     task = str(uuid.UUID(reply["task_id"]))
     result = reply["result"]
-    if reply["sandbox"] is not False or result["task_id"] != task or result.get("three_section_source") != "new_chain":
+    if reply["sandbox"] is not False or result.get("sandbox") or result["task_id"] != task or result.get("three_section_source") != "new_chain":
         raise ValueError()
     outputs.mkdir(exist_ok=True, parents=True)
     if outputs.is_symlink():
         raise ValueError()
     stem = "reports-review-" + task
     receipt = dict(sandbox=False, task_id=task, source_sha256=digest, result=result)
+    if len(members) > 1:
+        receipt["source_files"] = members
     files = {".json": json.dumps(receipt, ensure_ascii=False, indent=2).encode()}
     if reply.get("pdf"):
         pdf = base64.b64decode(reply["pdf"], validate=True)
@@ -119,64 +145,108 @@ def review_files(outputs, reply, digest):
             raise ValueError()
         if not destination.exists():
             private_write(destination, data)
-    return dict(task_id=task, source_sha256=digest, status="completed", sandbox=False,
+    hashes = {stem + suffix: hashlib.sha256(data).hexdigest() for suffix, data in files.items()}
+    return dict(task_id=task, source_sha256=digest, status="completed", sandbox=False, output_hashes=hashes,
                 files=["/mnt/user-data/outputs/" + stem + suffix for suffix in files],
                 pdf_available=".pdf" in files,
                 **{k:result.get(k) for k in ("overall_status","overall_label","partial","issue_count","gap_count")},
                 notice="真实审查，以结果文件为准。不得把执行完成或未发现确定性问题表述为合格。")
 
 
-async def run_review(paths, owner, thread, data, action, token):
-    digest = hashlib.sha256(data).hexdigest()
+def read_receipt(index):
+    if index.parent.is_symlink() or index.is_symlink():
+        raise ValueError()
+    if not index.exists():
+        return None
+    receipt = json.loads(index.read_text())
+    if not isinstance(receipt, dict):
+        raise ValueError()
+    return receipt
+
+
+def reserve_receipt(index, members, names):
+    if index.parent.is_symlink() or index.is_symlink():
+        raise ValueError()
+    index.parent.mkdir(exist_ok=True, mode=0o700)
+    with index.open("x") as f:
+        json.dump({"pending": True, "members": members, "source_names": names}, f)
+
+
+async def run_review(paths, owner, thread, inputs, action, token):
+    parts, members, digest, names = inputs
     scope = hashlib.sha256(json.dumps([owner, thread, digest]).encode()).hexdigest()
     cache = paths.thread_dir(thread, user_id=owner) / ".reports-review"
     outputs = paths.sandbox_outputs_dir(thread, user_id=owner)
     async with locks[int(digest[:2],16) % len(locks)]:
-        cache.mkdir(exist_ok=True, mode=0o700)
         index = cache / digest
-        if cache.is_symlink() or index.is_symlink():
-            raise ValueError()
+        receipt = await asyncio.to_thread(read_receipt, index)
         async with httpx.AsyncClient(base_url="http://reports-bridge:8090/", timeout=80,
                                      headers={"X-Flows-Token":token, "X-Flows-Scope":scope},
                                      trust_env=False, follow_redirects=False) as client:
-            if not index.exists():
+            if receipt is None:
                 if action != "submit":
-                    return "本会话尚无该文件的真实审查记录。查询不会提交。"
+                    return "本会话尚无这组文件的真实审查记录。请核对整卷文件，查询不会提交。"
                 # Persist the uncertain state before transmission, even on cancellation.
-                with index.open("x") as f:
-                    json.dump({"pending": True}, f)
-                response = await client.post("review", content=data)
+                await asyncio.to_thread(reserve_receipt, index, members, names)
+                if len(parts) == 1:
+                    response = await client.post("review", content=parts[0])
+                else:
+                    files = [("files", (f"flows-review-{i:02d}.pdf", part, "application/pdf")) for i, part in enumerate(parts, 1)]
+                    response = await client.post("review", files=files)
                 if response.status_code in (400, 401, 403, 413, 422, 429):
-                    index.unlink()
+                    await asyncio.to_thread(index.unlink)
                     return f"受理被拒 HTTP {response.status_code}，请检查文件、权限或额度。不要自动重试。"
                 response.raise_for_status()
                 receipt = response.json()
-                receipt = dict(task_id=str(uuid.UUID(receipt["task_id"])), ticket=receipt["ticket"])
-                private_write(index, json.dumps(receipt).encode())
-            receipt = json.loads(index.read_text())
+                receipt = dict(task_id=str(uuid.UUID(receipt["task_id"])), ticket=receipt["ticket"], members=members,
+                               source_names=names, status="submitted")
+                await asyncio.to_thread(private_write, index, json.dumps(receipt).encode())
             if receipt.get("pending"):
                 return "受理结果不确定，已阻止重复提交。请按开发审查标识核对：" + scope[:12]
             task = receipt["task_id"]
             try:
-                response = await client.post("review/status", json={**receipt, "scope":scope})
+                endpoint = "review/progress" if action == "progress" else "review/status"
+                response = await client.post(endpoint, json={"task_id": task, "ticket": receipt["ticket"], "scope": scope})
                 response.raise_for_status()
                 reply = response.json()
-                if reply["task_id"] != task:
+                if reply["task_id"] != task or reply.get("sandbox"):
                     raise ValueError()
+                if action == "progress":
+                    return json.dumps(dict(task_id=task, sandbox=False, status=reply["status"], stage=reply.get("stage"),
+                                           progress=reply.get("progress"), source_sha256=digest,
+                                           notice="本次仅查询真实进度，未取件、未发起新审查。"), ensure_ascii=False)
                 if reply["status"] == "completed":
-                    reply = await asyncio.to_thread(review_files, outputs, reply, digest)
+                    reply = await asyncio.to_thread(review_files, outputs, reply, digest, receipt.get("members", members))
                 else:
                     reply["notice"] = ("任务未成功，不要重提。" if reply["status"] in ("failed","timeout")
-                                       else "已受理。请稍后在本会话用 status 查询，不要重新提交。")
+                                       else "已受理。请稍后在本会话用 reports_status 查询，不要重新提交。")
                     reply["source_sha256"] = digest
+                receipt.setdefault("members", members)
+                receipt.setdefault("source_names", names)
+                for field in ("status", "stage", "overall_status", "issue_count", "gap_count", "partial"):
+                    if field in reply:
+                        receipt[field] = reply[field]
+                if "output_hashes" in reply:
+                    receipt.setdefault("output_hashes", {}).update(reply.pop("output_hashes"))
+                await asyncio.to_thread(private_write, index, json.dumps(receipt).encode())
                 return json.dumps(reply, ensure_ascii=False)
             except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
-                return f"任务 {task} 已受理，取件暂未成功。仅用 status 查询，不要重提。"
+                return "暂未核实任务状态。请检查会话权限并仅用 reports_status 查询，不要重提。"
 
 
 @tool("reports_review")
-async def reports_review(runtime: Runtime, filename: str, action: Literal["submit","status"]) -> str:
-    """仅限 reports 子智能体。submit 将本会话指定原始 PDF 发送给 reports 开发机构真实审查，可能收费，须用户明确要求并批准。status 只查询同一文件及取回成果。禁止自动重试。"""
+async def reports_review(runtime: Runtime, filename: str, action: Literal["submit","status"], additional_filenames: list[str] | None = None) -> str:
+    """仅限 reports 子智能体。submit 经用户批准提交真实审查，可能收费。整卷一次传 filename 和 additional_filenames 中的其余 PDF，禁止拆卷。status 仅取回该卷已生成成果。查进度使用 reports_status。禁止自动重试。"""
+    return await review_action(runtime, filename, additional_filenames, action)
+
+
+@tool("reports_status")
+async def reports_status(runtime: Runtime, filename: str, additional_filenames: list[str] | None = None) -> str:
+    """只读查询本会话已有真实审查进度。传同一卷原始文件名，第一份用 filename，其他用 additional_filenames。不会提交、调用沙箱或写入成果。"""
+    return await review_action(runtime, filename, additional_filenames, "progress")
+
+
+async def review_action(runtime, filename, additional_filenames, action):
     context = runtime.context or {}
     owner = resolve_runtime_owner(runtime)
     thread = context.get("thread_id")
@@ -186,11 +256,11 @@ async def reports_review(runtime: Runtime, filename: str, action: Literal["submi
         return "仅限 Ultra 委派 reports 子智能体，在请求批准模式下使用。"
     paths = get_paths()
     try:
-        data = await asyncio.to_thread(read_upload, paths.sandbox_uploads_dir(thread,user_id=owner), filename)
+        inputs = await asyncio.to_thread(review_inputs, paths.sandbox_uploads_dir(thread,user_id=owner), filename, additional_filenames)
     except (OSError, ValueError):
-        return "请提供当前会话准确的 PDF 原始文件名，最大 25 MiB。"
+        return "请提供本会话 1 至 10 份内容不重复的 PDF 原始文件名，总计不超过 25 MiB。"
     try:
-        return await run_review(paths, owner, thread, data, action, token)
+        return await run_review(paths, owner, thread, inputs, action, token)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
         return "受理状态待核实。请仅查询原任务，禁止另开会话重提。"
 

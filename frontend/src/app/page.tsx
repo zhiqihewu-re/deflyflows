@@ -1,5 +1,4 @@
-import { LandingPageClient } from "@/components/landing/landing-page-client";
-
-export default function LandingPage() {
-  return <LandingPageClient />;
+import { redirect } from "next/navigation";
+export default function Home() {
+  redirect("/workspace/chats/new");
 }

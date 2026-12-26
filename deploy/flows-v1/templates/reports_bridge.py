@@ -5,6 +5,7 @@ import hashlib
 import base64
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -112,27 +113,53 @@ def ticket(task, scope):
     return hmac.new(KEY.encode(), f"flows-live:{scope}:{task}".encode(), hashlib.sha256).hexdigest()
 
 
+async def review_uploads(request, size):
+    """Keep legacy raw uploads. Forward a full volume as one repeated files[] field."""
+    if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        if int(size) > LIMIT:
+            raise HTTPException(413)
+        content = await request.body()
+        if not content.startswith(b"%PDF-") or len(content) != int(size):
+            raise HTTPException(400)
+        return [("files", ("flows-review.pdf", content, "application/pdf"))]
+    uploads, seen, used = [], set(), 0
+    async with request.form(max_files=10, max_fields=0) as form:
+        for name, item in form.multi_items():
+            if name != "files" or item.content_type != "application/pdf":
+                raise HTTPException(400)
+            content = await item.read(LIMIT - used + 1)
+            used += len(content)
+            if used > LIMIT:
+                raise HTTPException(413)
+            digest = hashlib.sha256(content).digest()
+            if not content.startswith(b"%PDF-") or digest in seen:
+                raise HTTPException(400)
+            seen.add(digest)
+            uploads.append(("files", (f"flows-review-{len(uploads)+1:02d}.pdf", content, "application/pdf")))
+    if not 2 <= len(uploads) <= 10:
+        raise HTTPException(400)
+    return uploads
+
+
 @app.post("/review")
 async def review(request: Request):
     authorize(request)
     size = request.headers.get("content-length", "")
     scope = request.headers.get("x-flows-scope", "")
-    if not size.isdigit() or not 0 < int(size) <= LIMIT or len(scope) != 64:
+    if not re.fullmatch(r"[0-9a-f]{64}", scope):
+        raise HTTPException(403)
+    if not size.isdigit() or not 0 < int(size) <= LIMIT + 16384:
         raise HTTPException(413)
     async with slots:
-        content = await request.body()
-        if not content.startswith(b"%PDF-") or len(content) != int(size):
-            raise HTTPException(400)
+        uploads = await review_uploads(request, size)
         try:
             async with client_for_review() as client:
-                resp = await client.post("submit", files={
-                    "files": ("flows-review.pdf", content, "application/pdf")
-                }, data={"description": "Flows 开发审查 " + scope[:12]})
+                resp = await client.post("submit", files=uploads, data={"description": "Flows 开发审查 " + scope[:12]})
                 if resp.status_code in (400, 401, 403, 422, 429):
                     raise HTTPException(resp.status_code, "intake rejected")
                 data = await envelope(resp)
                 task = str(uuid.UUID(data["task_id"]))
-                if data.get("sandbox") or data["payload_files"] != 1 or data.get("skipped_items"):
+                if data.get("sandbox") or data["payload_files"] != len(uploads) or data.get("skipped_items"):
                     raise ValueError()
                 print(json.dumps(dict(event="reports_review", task=task, status="submitted")), flush=True)
                 return {"task_id": task, "ticket": ticket(task, scope)}
@@ -142,11 +169,21 @@ async def review(request: Request):
 
 @app.post("/review/status")
 async def review_status(request: Request):
+    return await lookup_review(request, fetch=True)
+
+
+@app.post("/review/progress")
+async def review_progress(request: Request):
+    return await lookup_review(request, fetch=False)
+
+
+async def lookup_review(request: Request, *, fetch: bool):
     authorize(request)
-    query = await request.json()
     try:
+        query = await request.json()
         task = str(uuid.UUID(query["task_id"]))
-        if not hmac.compare_digest(query["ticket"], ticket(task, query["scope"])):
+        scope = request.headers.get("x-flows-scope", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", scope) or scope != query["scope"] or not hmac.compare_digest(query["ticket"], ticket(task, scope)):
             raise ValueError()
     except (KeyError, ValueError, TypeError, AttributeError):
         raise HTTPException(403) from None
@@ -154,9 +191,9 @@ async def review_status(request: Request):
         try:
             async with client_for_review() as client:
                 state = await envelope(await client.get("status/" + task))
-                if state["task_id"] != task:
+                if state["task_id"] != task or state.get("sandbox"):
                     raise ValueError()
-                if state["status"] != "completed":
+                if not fetch or state["status"] != "completed":
                     return {k: state.get(k) for k in ("task_id", "stage", "status", "progress")}
                 result = await envelope(await client.get("result/" + task))
                 if (result["task_id"] != task or result["status"] != "completed"

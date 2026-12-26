@@ -89,9 +89,9 @@ export const builtinSkillPresentation: Readonly<
     icon: ChartNoAxesCombinedIcon,
   },
   "claude-to-deerflow": {
-    title: "连接 DeerFlow",
+    title: "连接 Defly Flows",
     description:
-      "通过 API 与 DeerFlow 对话、委派研究任务，并管理模型、技能与记忆。",
+      "通过 API 与 Defly Flows 对话、委派研究任务，并管理模型、技能与记忆。",
     icon: BotIcon,
   },
   "code-documentation": {

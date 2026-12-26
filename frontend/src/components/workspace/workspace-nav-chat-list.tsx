@@ -32,6 +32,7 @@ import { OPEN_SEARCH_EVENT } from "@/core/search/api";
 import { useNavLayout } from "@/core/settings/hooks";
 import { resolveNavLayout, type NavLayout } from "@/core/settings/nav-layout";
 
+import { FlowLinks } from "./flow-hub";
 import { NAV_ITEMS, type NavItemDefinition } from "./nav-registry";
 import { useWorkspaceSidebarExpanded } from "./workspace-sidebar-frame";
 
@@ -226,7 +227,9 @@ function MoreNavItem({
 
 export function WorkspaceNavChatList({
   initialNavLayout,
+  bottom = false,
 }: {
+  bottom?: boolean;
   /** The layout the workspace layout read from the cookie, if any. */
   initialNavLayout?: NavLayout;
 } = {}) {
@@ -250,6 +253,25 @@ export function WorkspaceNavChatList({
   const moreButtonRef = useRef<HTMLButtonElement>(null);
 
   const { primary, more } = resolveNavLayout(NAV_ITEMS, navLayout, gate);
+  const footerKeys = new Set(["usage", "capabilities"]);
+  if (bottom)
+    return (
+      <SidebarMenu>
+        {primary
+          .filter((item) => footerKeys.has(item.key))
+          .map((item) => (
+            <SidebarMenuItem key={item.key}>
+              <NavItemButton
+                item={item}
+                pathname={pathname}
+                disabled={item.isDisabled?.(gate) === true}
+                tooltipSide={navTooltipSide}
+                onSearch={() => undefined}
+              />
+            </SidebarMenuItem>
+          ))}
+      </SidebarMenu>
+    );
   const currentInMore = more.some(
     (item) => item.target.kind === "link" && item.target.matches(pathname),
   );
@@ -264,7 +286,9 @@ export function WorkspaceNavChatList({
       <SidebarGroup className="pt-1" data-workspace-nav="true">
         <SidebarMenu>
           {primary
-            .filter((item) => item.showInMenu !== false)
+            .filter(
+              (item) => item.showInMenu !== false && !footerKeys.has(item.key),
+            )
             .map((item) => (
               <SidebarMenuItem key={item.key}>
                 <NavItemButton
@@ -276,6 +300,7 @@ export function WorkspaceNavChatList({
                 />
               </SidebarMenuItem>
             ))}
+          <FlowLinks />
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

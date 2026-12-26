@@ -182,7 +182,7 @@ export function MobileNav({
               />
               <circle cx="12" cy="5.25" r="1.35" fill="var(--df-accent)" />
             </svg>
-            <span>DeerFlow</span>
+            <span>Defly Flows</span>
           </SheetTitle>
         </SheetHeader>
         {search && (

@@ -176,12 +176,12 @@ describe("parseArtifactViewerQuery", () => {
 describe("artifactViewerTitle", () => {
   test("names the window after the artifact file", () => {
     expect(artifactViewerTitle("/mnt/user-data/outputs/report.md")).toBe(
-      "report.md - DeerFlow",
+      "report.md - Defly Flows",
     );
   });
 
   test("falls back to the product name without a target", () => {
-    expect(artifactViewerTitle(undefined)).toBe("DeerFlow");
+    expect(artifactViewerTitle(undefined)).toBe("Defly Flows");
   });
 });
 

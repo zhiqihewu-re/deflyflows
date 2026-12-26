@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { DeflyBrand, DeflyMark } from "@/components/defly";
 import {
   SidebarMenu,
   SidebarMenuButton,
@@ -10,7 +11,6 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useI18n } from "@/core/i18n/hooks";
-import { env } from "@/env";
 import { cn } from "@/lib/utils";
 
 import { NAV_ITEMS } from "./nav-registry";
@@ -30,7 +30,7 @@ export function WorkspaceHeader({ className }: { className?: string }) {
     <>
       <div
         className={cn(
-          "group/workspace-header flex h-12 flex-col justify-center",
+          "group/workspace-header flex h-16 flex-col justify-center",
           className,
         )}
       >
@@ -42,7 +42,7 @@ export function WorkspaceHeader({ className }: { className?: string }) {
                 isMobile && "hidden",
               )}
             >
-              DF
+              <DeflyMark size={26} />
             </div>
             <WorkspaceSidebarTrigger
               className={cn(
@@ -53,15 +53,9 @@ export function WorkspaceHeader({ className }: { className?: string }) {
           </div>
         ) : (
           <div className="flex items-center justify-between gap-2">
-            {env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ? (
-              <Link href="/" className="text-primary ml-2 font-serif">
-                DeerFlow
-              </Link>
-            ) : (
-              <div className="text-primary ml-2 cursor-default font-serif">
-                DeerFlow
-              </div>
-            )}
+            <Link href="/workspace/chats/new" className="ml-2 text-lg">
+              <DeflyBrand />
+            </Link>
             <WorkspaceSidebarTrigger />
           </div>
         )}

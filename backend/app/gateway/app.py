@@ -36,6 +36,7 @@ from app.gateway.routers import (
     coordination,
     features,
     feedback,
+    flows_ui,
     github_webhooks,
     im_notification_preferences,
     input_polish,
@@ -1458,6 +1459,7 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
 
     # Artifacts API is mounted at /api/threads/{thread_id}/artifacts
     app.include_router(artifacts.router)
+    app.include_router(flows_ui.router)
 
     # Browser API is mounted at /api/threads/{thread_id}/browser
     app.include_router(browser.router)

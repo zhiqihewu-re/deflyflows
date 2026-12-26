@@ -167,6 +167,8 @@ import {
 
 import { ContextUsageRing } from "./context-usage-ring";
 import { useMaybeWorkerPanel } from "./coordination/context";
+import { FlowStart } from "./flow-hub";
+import { useFlowSelection } from "./flow-selection";
 import { InputAttachment } from "./input-attachment";
 import {
   abortGoalRequest,
@@ -3425,6 +3427,17 @@ export function InputBox({
     ],
   );
 
+  const { registerComposer } = useFlowSelection();
+  useEffect(() => {
+    registerComposer((text) => {
+      if (!text.trim()) return;
+      setTextInput([textInput.value, text].filter(Boolean).join("\n"));
+      requestAnimationFrame(() => {
+        (inlineSkillTextRef.current ?? textareaRef.current)?.focus();
+      });
+    });
+    return () => registerComposer(null);
+  }, [registerComposer, setTextInput, textInput.value]);
   return (
     <div
       ref={promptRootRef}
@@ -3530,6 +3543,7 @@ export function InputBox({
           </div>
         </div>
       )}
+      {isWelcomeMode && extraHeader}
       <PromptInput
         className={cn(
           "bg-background/85 relative z-10 rounded-2xl backdrop-blur-sm transition-all duration-300 ease-out *:data-[slot='input-group']:rounded-2xl",
@@ -3550,7 +3564,7 @@ export function InputBox({
             className="border-primary/30 bg-primary/5 pointer-events-auto absolute inset-0 z-20 animate-pulse cursor-wait rounded-2xl border opacity-80"
           />
         )}
-        {extraHeader && (
+        {!isWelcomeMode && extraHeader && (
           <div className="absolute top-0 right-0 left-0 z-10">
             <div className="absolute right-0 bottom-0 left-0 flex items-center justify-center">
               {extraHeader}
@@ -3961,7 +3975,9 @@ export function InputBox({
                             {t.inputBox.proMode}
                           </div>
                           <div className="pl-7 text-xs">
-                            {supportThinking ? t.inputBox.proModeDescription : t.inputBox.proUnavailable}
+                            {supportThinking
+                              ? t.inputBox.proModeDescription
+                              : t.inputBox.proUnavailable}
                           </div>
                         </div>
                         {context.mode === "pro" ? (
@@ -3996,7 +4012,11 @@ export function InputBox({
                             </div>
                           </div>
                           <div className="pl-7 text-xs">
-                            {canDelegate(selectedModel) ? supportThinking ? t.inputBox.ultraModeDescription : t.inputBox.delegateOnly : t.inputBox.ultraUnavailable}
+                            {canDelegate(selectedModel)
+                              ? supportThinking
+                                ? t.inputBox.ultraModeDescription
+                                : t.inputBox.delegateOnly
+                              : t.inputBox.ultraUnavailable}
                           </div>
                         </div>
                         {context.mode === "ultra" ? (
@@ -4243,7 +4263,11 @@ export function InputBox({
         !showCommandSuggestions &&
         !showMentions && (
           <div className="flex items-center justify-center pt-2">
-            <SuggestionList onSelectPlaceholder={onSelectPlaceholder} />
+            <FlowStart
+              fallback={
+                <SuggestionList onSelectPlaceholder={onSelectPlaceholder} />
+              }
+            />
           </div>
         )}
 

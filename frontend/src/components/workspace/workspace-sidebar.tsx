@@ -71,6 +71,7 @@ function WorkspaceSidebarContents({
         )}
       </SidebarContent>
       <SidebarFooter>
+        <WorkspaceNavChatList bottom initialNavLayout={initialNavLayout} />
         <WorkspaceNavMenu />
       </SidebarFooter>
       {!isMobile && <SidebarRail />}

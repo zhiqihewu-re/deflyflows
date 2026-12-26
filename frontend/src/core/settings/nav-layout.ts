@@ -48,15 +48,8 @@ export interface NavLayout {
  */
 export const DEFAULT_NAV_LAYOUT: NavLayout = {
   version: 1,
-  primary: [
-    "search",
-    "chats",
-    "agents",
-    "scheduled-tasks",
-    "usage",
-    "capabilities",
-  ],
-  more: [],
+  primary: ["search", "capabilities", "usage"],
+  more: ["chats", "agents", "scheduled-tasks"],
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {

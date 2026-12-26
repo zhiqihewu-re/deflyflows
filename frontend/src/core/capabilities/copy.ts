@@ -111,7 +111,7 @@ const computerUseEn = {
   missing: "Missing",
   notChecked: "Not checked",
   permissionsHint:
-    "This page does not probe permissions. On a macOS host, grant Accessibility and Screen Recording to the DeerFlow host process in System Settings › Privacy & Security, then ask the agent to run computer_setup_status to confirm.",
+    "This page does not probe permissions. On a macOS host, grant Accessibility and Screen Recording to the Defly Flows host process in System Settings › Privacy & Security, then ask the agent to run computer_setup_status to confirm.",
   installHeading: "Local driver installation",
   installDescription:
     "Downloads the pinned MIT cua-driver {version} wheel, verifies its size and SHA-256 digest, and installs it on the Gateway host. Nothing else is installed.",
@@ -206,7 +206,7 @@ const computerUseZh: typeof computerUseEn = {
   missing: "未授权",
   notChecked: "未检测",
   permissionsHint:
-    "此页面不会检测权限。如果 Gateway 运行在 macOS 上，请在「系统设置 › 隐私与安全性」中为 DeerFlow 主机进程授予辅助功能和屏幕录制权限，然后让 Agent 运行 computer_setup_status 确认。",
+    "此页面不会检测权限。如果 Gateway 运行在 macOS 上，请在「系统设置 › 隐私与安全性」中为 Defly Flows 主机进程授予辅助功能和屏幕录制权限，然后让 Agent 运行 computer_setup_status 确认。",
   installHeading: "本机驱动安装",
   installDescription:
     "下载固定版本的 MIT cua-driver {version} wheel，校验文件大小和 SHA-256 摘要后安装到 Gateway 主机，不会安装其他内容。",

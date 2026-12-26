@@ -65,7 +65,9 @@ import {
   useBrowserControlEnabled,
   useKnowledgeBaseEnabled,
 } from "@/core/features";
+import { useFlowIndex } from "@/core/flows-index";
 import { useI18n } from "@/core/i18n/hooks";
+import { flowCopy } from "@/core/i18n/locales/flows";
 import {
   ALL_KNOWLEDGE_SCOPE,
   buildKnowledgeScopeSnapshot,
@@ -110,6 +112,15 @@ import {
 import { uuid } from "@/core/utils/uuid";
 import { env } from "@/env";
 import { cn } from "@/lib/utils";
+
+import { FlowMenu } from "../flow-menu";
+import { FlowReceipts } from "../flow-receipts";
+import {
+  FlowSelection,
+  useFlowController,
+  type FlowKind,
+} from "../flow-selection";
+import { FlowsCard } from "../flows-ui";
 
 import { ChatBox } from "./chat-box";
 import { useSpecificChatMode } from "./use-chat-mode";
@@ -447,6 +458,40 @@ export default function ChatPage() {
     }
   }, [threadId, projectParam, queryClient, t]);
 
+  const flowsEnabled =
+    !!useFlowIndex().data?.length &&
+    !isNewThread &&
+    !isMock &&
+    !isManagedWorkerThread;
+  const launching = useRef(false);
+  const startFlow = useCallback(
+    async (kind: FlowKind) => {
+      if (launching.current) return;
+      launching.current = true;
+      const epoch = submissionEpochRef.current;
+      try {
+        await createThread(threadId, projectParam ?? undefined);
+        if (epoch !== submissionEpochRef.current) return;
+        void queryClient.invalidateQueries({
+          queryKey: INFINITE_THREADS_QUERY_KEY_PREFIX,
+        });
+        router.push(pathOfThread(threadId) + "?flow=" + kind);
+      } catch {
+        toast.error(flowCopy[locale].error);
+      } finally {
+        launching.current = false;
+      }
+    },
+    [locale, projectParam, threadId, queryClient, router],
+  );
+  const { selection, edit } = useFlowController(
+    isNewThread &&
+      !isMock &&
+      canCreateRuns &&
+      hasPermission(user, PERMISSIONS.THREADS_WRITE)
+      ? startFlow
+      : undefined,
+  );
   // Submission fence. The cleanup runs when `threadId` changes (conversation
   // switch on a persisted page — sidebar navigation keeps this component
   // mounted), when the new-chat project scope changes (the sidebar "New
@@ -541,6 +586,15 @@ export default function ChatPage() {
         options?.onSent?.();
       };
 
+      if (
+        !isManagedWorkerThread &&
+        !message.files.length &&
+        !options?.additionalKwargs &&
+        edit.current?.(message.text)
+      ) {
+        onSent();
+        return;
+      }
       const submissionEpoch = submissionEpochRef.current;
       setModelChoiceSummary("");
       const choice = isManagedWorkerThread
@@ -676,6 +730,7 @@ export default function ChatPage() {
       void sendPromise;
     },
     [
+      edit,
       canCreateRuns,
       currentKnowledgeScopeSnapshot,
       isManagedWorkerThread,
@@ -849,399 +904,421 @@ export default function ChatPage() {
         context={settings.context}
         isMock={isMock}
       >
-        <ChatBox
-          threadId={threadId}
-          browserEnabled={browserEnabled}
-          workerTasks={workerTasks}
-          allowWorkerReferences={!isManagedWorkerThread}
-        >
-          <div className="relative flex size-full min-h-0 justify-between">
-            <header
-              className={cn(
-                "absolute top-0 right-0 left-0 flex h-12 shrink-0 items-center gap-2 px-2 sm:px-4",
-                isWelcomeMode
-                  ? "bg-background/0 z-40 backdrop-blur-none"
-                  : "bg-background/80 z-30 shadow-xs backdrop-blur",
-              )}
-            >
-              {!isMock && <WorkspaceSidebarTrigger className="md:hidden" />}
-              <div className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
-                {parentThreadId && (
-                  <Link
-                    href={pathOfThread(parentThreadId)}
-                    title={t.coordinationTasks.back}
-                    aria-label={t.coordinationTasks.back}
-                    className="hover:bg-muted flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs"
-                  >
-                    <ArrowLeft className="size-3" />
-                    <span className="hidden sm:inline">
-                      {t.coordinationTasks.back}
-                    </span>
-                  </Link>
-                )}
-                <ThreadTitle
-                  threadId={threadId}
-                  thread={thread}
-                  canonicalTitle={threadMetadata.data?.values?.title}
-                />
-                {!isNewThread &&
-                  !isMock &&
-                  env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" && (
-                    <ThreadArchiveStatus
-                      threadId={threadId}
-                      metadata={threadMetadata.data?.metadata}
-                    />
-                  )}
-                {affiliatedProjectId && (
-                  <ProjectAffiliationBadge projectId={affiliatedProjectId} />
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {!isNewThread &&
-                  !isMock &&
-                  env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" && (
-                    <ThreadBackgroundTasks threadId={threadId} />
-                  )}
-                {!isNewThread &&
-                  !isMock &&
-                  env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" && (
-                    <ThreadSubagentBatches threadId={threadId} />
-                  )}
-                {!isNewThread && !isMock && (
-                  <ThreadScheduledTasksButton threadId={threadId} />
-                )}
-                {tokenUsageEnabled ? (
-                  <TokenUsageIndicator
-                    threadId={isNewThread || isMock ? undefined : threadId}
-                    isStreamActive={isStreamActive}
-                    backendUsage={backendTokenUsage}
-                    contextUsage={contextUsage}
-                    enabled={tokenUsageEnabled}
-                    messages={thread.messages}
-                    pendingMessages={pendingUsageMessages}
-                    preferences={localSettings.tokenUsage}
-                    onPreferencesChange={(preferences) =>
-                      setLocalSettings("tokenUsage", preferences)
-                    }
-                  />
-                ) : (
-                  <ContextUsageBadge contextUsage={contextUsage} />
-                )}
-                <ThreadWorkersTrigger />
-                <SidecarTrigger />
-                {browserEnabled && <BrowserTrigger />}
-                <ExportTrigger threadId={threadId} />
-                <ThreadExtensionActions threadId={threadId} />
-                <ArtifactTrigger />
-              </div>
-            </header>
-            <main className="flex min-h-0 max-w-full grow flex-col">
-              <div className="flex min-h-0 flex-1 justify-center">
-                <MessageList
-                  activeRunId={activeRunId}
-                  activeRunStartedAt={activeRunStartedAt}
-                  archiveDownloadsEnabled={
-                    isNewThread || isMock || threadMetadata.data != null
-                  }
-                  className={cn("size-full", !isWelcomeMode && "pt-10")}
-                  testId="main-message-list"
-                  threadId={threadId}
-                  thread={thread}
-                  scheduledTaskEvents={scheduledTaskEvents.data}
-                  enableConversationOutline
-                  enableConversationQuotes={!isManagedWorkerThread}
-                  paddingBottom={MESSAGE_LIST_DEFAULT_PADDING_BOTTOM}
-                  hasMoreHistory={hasMoreHistory}
-                  loadMoreHistory={loadMoreHistory}
-                  isHistoryLoading={isHistoryLoading}
-                  tokenUsageInlineMode={tokenUsageInlineMode}
-                  approvalRequests={approvalRequests}
-                  approvalMetadataLoading={
-                    hasPendingApproval && approvalRequests.length === 0
-                  }
-                  approvalMetadataError={
-                    hasPendingApproval &&
-                    approvalRequests.length === 0 &&
-                    threadMetadata.isError
-                  }
-                  onReloadApprovalMetadata={() => threadMetadata.refetch()}
-                  waitingForInputRunIds={waitingForInputRunIds}
-                  onSubmitApproval={
-                    !canCreateRuns ? undefined : handleSubmitApproval
-                  }
-                  canRegenerate={
-                    !isManagedWorkerThread &&
-                    !isNewThread &&
-                    !isMock &&
-                    env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" &&
-                    !isUploading &&
-                    !thread.isLoading &&
-                    !hasPendingApproval
-                  }
-                  onRegenerateMessage={
-                    isManagedWorkerThread ? undefined : handleRegenerate
-                  }
-                  canEdit={editBase && !hasGoal}
-                  editLockedByGoal={editBase && hasGoal}
-                  onEditAndRegenerateMessage={
-                    isManagedWorkerThread ? undefined : handleEditAndRegenerate
-                  }
-                  activeHumanInputRequestId={activeRequestId}
-                  onSubmitHumanInput={
-                    !canCreateRuns ||
-                    (isManagedWorkerThread && !activeRequestId) ||
-                    isMock ||
-                    env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true"
-                      ? undefined
-                      : handleSubmitHumanInput
-                  }
-                  canBranch={
-                    !isNewThread &&
-                    !isMock &&
-                    env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" &&
-                    !isUploading &&
-                    !thread.isLoading &&
-                    !branchThread.isPending &&
-                    !hasPendingApproval
-                  }
-                  onBranchTurn={handleBranchTurn}
-                />
-              </div>
-              <div
+        <FlowSelection.Provider value={selection}>
+          <ChatBox
+            flowsEnabled={flowsEnabled}
+            threadId={threadId}
+            browserEnabled={browserEnabled}
+            workerTasks={workerTasks}
+            allowWorkerReferences={!isManagedWorkerThread}
+          >
+            <div className="relative flex size-full min-h-0 justify-between">
+              <header
                 className={cn(
-                  "right-0 bottom-0 left-0 z-30 flex justify-center px-3 sm:px-4",
-                  isWelcomeMode ? "absolute" : "relative shrink-0 pb-4",
+                  "absolute top-0 right-0 left-0 flex h-12 shrink-0 items-center gap-2 px-2 sm:px-4",
+                  isWelcomeMode
+                    ? "bg-background/0 z-40 backdrop-blur-none"
+                    : "bg-background/80 z-30 shadow-xs backdrop-blur",
                 )}
               >
+                {!isMock && <WorkspaceSidebarTrigger className="md:hidden" />}
+                <div className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
+                  {parentThreadId && (
+                    <Link
+                      href={pathOfThread(parentThreadId)}
+                      title={t.coordinationTasks.back}
+                      aria-label={t.coordinationTasks.back}
+                      className="hover:bg-muted flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs"
+                    >
+                      <ArrowLeft className="size-3" />
+                      <span className="hidden sm:inline">
+                        {t.coordinationTasks.back}
+                      </span>
+                    </Link>
+                  )}
+                  <ThreadTitle
+                    threadId={threadId}
+                    thread={thread}
+                    canonicalTitle={threadMetadata.data?.values?.title}
+                  />
+                  {!isNewThread &&
+                    !isMock &&
+                    env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" && (
+                      <ThreadArchiveStatus
+                        threadId={threadId}
+                        metadata={threadMetadata.data?.metadata}
+                      />
+                    )}
+                  {affiliatedProjectId && (
+                    <ProjectAffiliationBadge projectId={affiliatedProjectId} />
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {!isNewThread &&
+                    !isMock &&
+                    env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" && (
+                      <ThreadBackgroundTasks threadId={threadId} />
+                    )}
+                  {!isNewThread &&
+                    !isMock &&
+                    env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" && (
+                      <ThreadSubagentBatches threadId={threadId} />
+                    )}
+                  {!isNewThread && !isMock && (
+                    <ThreadScheduledTasksButton threadId={threadId} />
+                  )}
+                  {tokenUsageEnabled ? (
+                    <TokenUsageIndicator
+                      threadId={isNewThread || isMock ? undefined : threadId}
+                      isStreamActive={isStreamActive}
+                      backendUsage={backendTokenUsage}
+                      contextUsage={contextUsage}
+                      enabled={tokenUsageEnabled}
+                      messages={thread.messages}
+                      pendingMessages={pendingUsageMessages}
+                      preferences={localSettings.tokenUsage}
+                      onPreferencesChange={(preferences) =>
+                        setLocalSettings("tokenUsage", preferences)
+                      }
+                    />
+                  ) : (
+                    <ContextUsageBadge contextUsage={contextUsage} />
+                  )}
+                  {flowsEnabled &&
+                    canCreateRuns &&
+                    hasPermission(user, PERMISSIONS.THREADS_WRITE) && (
+                      <FlowMenu />
+                    )}
+                  <ThreadWorkersTrigger />
+                  <SidecarTrigger />
+                  {browserEnabled && <BrowserTrigger />}
+                  <ExportTrigger threadId={threadId} />
+                  <ThreadExtensionActions threadId={threadId} />
+                  <ArtifactTrigger />
+                </div>
+              </header>
+              <main className="flex min-h-0 max-w-full grow flex-col">
+                <div className="flex min-h-0 flex-1 justify-center">
+                  <MessageList
+                    activeRunId={activeRunId}
+                    activeRunStartedAt={activeRunStartedAt}
+                    archiveDownloadsEnabled={
+                      isNewThread || isMock || threadMetadata.data != null
+                    }
+                    className={cn("size-full", !isWelcomeMode && "pt-10")}
+                    testId="main-message-list"
+                    threadId={threadId}
+                    thread={thread}
+                    scheduledTaskEvents={scheduledTaskEvents.data}
+                    enableConversationOutline
+                    enableConversationQuotes={!isManagedWorkerThread}
+                    paddingBottom={MESSAGE_LIST_DEFAULT_PADDING_BOTTOM}
+                    hasMoreHistory={hasMoreHistory}
+                    loadMoreHistory={loadMoreHistory}
+                    isHistoryLoading={isHistoryLoading}
+                    tokenUsageInlineMode={tokenUsageInlineMode}
+                    approvalRequests={approvalRequests}
+                    approvalMetadataLoading={
+                      hasPendingApproval && approvalRequests.length === 0
+                    }
+                    approvalMetadataError={
+                      hasPendingApproval &&
+                      approvalRequests.length === 0 &&
+                      threadMetadata.isError
+                    }
+                    onReloadApprovalMetadata={() => threadMetadata.refetch()}
+                    waitingForInputRunIds={waitingForInputRunIds}
+                    onSubmitApproval={
+                      !canCreateRuns ? undefined : handleSubmitApproval
+                    }
+                    canRegenerate={
+                      !isManagedWorkerThread &&
+                      !isNewThread &&
+                      !isMock &&
+                      env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" &&
+                      !isUploading &&
+                      !thread.isLoading &&
+                      !hasPendingApproval
+                    }
+                    onRegenerateMessage={
+                      isManagedWorkerThread ? undefined : handleRegenerate
+                    }
+                    canEdit={editBase && !hasGoal}
+                    editLockedByGoal={editBase && hasGoal}
+                    onEditAndRegenerateMessage={
+                      isManagedWorkerThread
+                        ? undefined
+                        : handleEditAndRegenerate
+                    }
+                    activeHumanInputRequestId={activeRequestId}
+                    onSubmitHumanInput={
+                      !canCreateRuns ||
+                      (isManagedWorkerThread && !activeRequestId) ||
+                      isMock ||
+                      env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true"
+                        ? undefined
+                        : handleSubmitHumanInput
+                    }
+                    canBranch={
+                      !isNewThread &&
+                      !isMock &&
+                      env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" &&
+                      !isUploading &&
+                      !thread.isLoading &&
+                      !branchThread.isPending &&
+                      !hasPendingApproval
+                    }
+                    onBranchTurn={handleBranchTurn}
+                  />
+                </div>
                 <div
                   className={cn(
-                    "relative w-full",
-                    isWelcomeMode &&
-                      "-translate-y-[calc(50vh-48px)] sm:-translate-y-[calc(50vh-96px)]",
+                    "right-0 bottom-0 left-0 z-30 flex justify-center px-3 sm:px-4",
                     isWelcomeMode
-                      ? "max-w-(--container-width-sm)"
-                      : "max-w-(--container-width-md)",
+                      ? "absolute top-12 overflow-y-auto py-6"
+                      : "relative shrink-0 pb-4",
                   )}
                 >
-                  {(hasGoal || goalOutcome !== null || hasTodos) && (
-                    <div
-                      className={cn(
-                        "right-0 left-0 z-0",
-                        isWelcomeMode ? "absolute -top-4" : "relative",
-                      )}
-                    >
+                  <div
+                    className={cn(
+                      "relative w-full",
+                      isWelcomeMode && "my-auto h-fit",
+                      isWelcomeMode
+                        ? "max-w-2xl"
+                        : "max-w-(--container-width-md)",
+                    )}
+                  >
+                    {(hasGoal || goalOutcome !== null || hasTodos) && (
                       <div
                         className={cn(
-                          "right-0 bottom-0 left-0 flex flex-col",
-                          isWelcomeMode ? "absolute" : "relative",
+                          "right-0 left-0 z-0",
+                          isWelcomeMode ? "absolute -top-4" : "relative",
                         )}
                       >
-                        <GoalStatus
-                          goal={activeGoal}
-                          outcome={goalOutcome}
-                          isRunning={thread.isLoading}
-                          hasOpenHumanInputCard={hasOpenHumanInputCard}
-                          hasPendingApproval={hasPendingApproval}
-                          approvalMetadataError={
-                            hasPendingApproval &&
-                            approvalRequests.length === 0 &&
-                            threadMetadata.isError
+                        <div
+                          className={cn(
+                            "right-0 bottom-0 left-0 flex flex-col",
+                            isWelcomeMode ? "absolute" : "relative",
+                          )}
+                        >
+                          <GoalStatus
+                            goal={activeGoal}
+                            outcome={goalOutcome}
+                            isRunning={thread.isLoading}
+                            hasOpenHumanInputCard={hasOpenHumanInputCard}
+                            hasPendingApproval={hasPendingApproval}
+                            approvalMetadataError={
+                              hasPendingApproval &&
+                              approvalRequests.length === 0 &&
+                              threadMetadata.isError
+                            }
+                          />
+                          {hasTodos && (
+                            <TodoList
+                              className="bg-background/5"
+                              todos={thread.values.todos ?? []}
+                              hidden={false}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    {flowsEnabled && (
+                      <>
+                        <FlowReceipts
+                          threadId={threadId}
+                          running={thread.isLoading}
+                        />
+                        <FlowsCard />
+                      </>
+                    )}
+                    {!isManagedWorkerThread && modelControl.request && (
+                      <div className="mb-3" data-testid="model-selection-card">
+                        <HumanInputCard
+                          request={modelControl.request}
+                          onSubmit={(response) => modelControl.choose(response)}
+                        />
+                      </div>
+                    )}
+                    {modelChoiceSummary && (
+                      <p
+                        className="text-muted-foreground mb-2 text-sm"
+                        data-testid="model-selection-applied"
+                      >
+                        {modelChoiceSummary}
+                      </p>
+                    )}
+                    {workerTask?.authorization_required && (
+                      <div className="mb-2">
+                        <WorkerAuthorizationAlert
+                          canRenew={canRenewWorkerAuthorization}
+                          busy={renewWorkerAuthorization.isPending}
+                          onRenew={() =>
+                            renewWorkerAuthorization.mutate(workerTask.task.id)
                           }
                         />
-                        {hasTodos && (
-                          <TodoList
-                            className="bg-background/5"
-                            todos={thread.values.todos ?? []}
-                            hidden={false}
+                      </div>
+                    )}
+                    {mounted ? (
+                      <div className="w-full">
+                        <ThreadRunInputs
+                          inputs={runInputs}
+                          threadId={
+                            isNewThread || isMock ? undefined : threadId
+                          }
+                          isRunning={thread.isLoading}
+                          canCreate={
+                            canCreateRuns && !workerTask?.waiting_for_input
+                          }
+                          canCancel={canStopStreaming}
+                        />
+                        {workerSettled &&
+                          canCreateRuns &&
+                          !thread.isLoading &&
+                          !hasPendingApproval && (
+                            <p className="text-muted-foreground mb-2 px-3 text-xs">
+                              {t.coordinationTasks.sendingReopensWorker}
+                            </p>
+                          )}
+                        {workerExecutionError && (
+                          <p
+                            role="alert"
+                            className="text-destructive mb-2 px-3 text-sm break-words"
+                          >
+                            {workerExecutionError}
+                          </p>
+                        )}
+                        {workerNeedsReply && workerTask ? (
+                          <WorkerComposer
+                            item={workerTask}
+                            draftState={workerDrafts}
+                            busy={
+                              isUploading || isHistoryLoading || workerReplyBusy
+                            }
+                            onSubmit={(message) =>
+                              resumeWorkerReply(
+                                message,
+                                pendingWorkerInput?.interrupt_id ??
+                                  pendingWorkerInput?.request?.request_id,
+                              )
+                            }
+                          />
+                        ) : (
+                          <InputBox
+                            className={cn(
+                              "bg-background/5 w-full",
+                              isWelcomeMode && "bg-card shadow-xs",
+                            )}
+                            isWelcomeMode={isWelcomeMode}
+                            threadId={threadId}
+                            managedWorkerMode={isManagedWorkerThread}
+                            projectId={
+                              isManagedWorkerThread
+                                ? undefined
+                                : (projectParam ?? affiliatedProjectId)
+                            }
+                            draftThreadId={isNewThread ? "new" : threadId}
+                            knowledgeScopeControl={
+                              !isManagedWorkerThread &&
+                              selectorVisible &&
+                              knowledgeScope ? (
+                                <KnowledgeScopeSelector
+                                  agentName="lead_agent"
+                                  disabled={
+                                    thread.isLoading ||
+                                    isUploading ||
+                                    hasPendingApproval
+                                  }
+                                  selection={knowledgeScope}
+                                  onChange={setKnowledgeScope}
+                                />
+                              ) : undefined
+                            }
+                            autoFocus={isWelcomeMode}
+                            status={
+                              thread.error
+                                ? "error"
+                                : thread.isLoading
+                                  ? "streaming"
+                                  : "ready"
+                            }
+                            context={settings.context}
+                            extraHeader={
+                              isWelcomeMode &&
+                              !hasGoal &&
+                              !hasTodos && (
+                                <Welcome mode={settings.context.mode} />
+                              )
+                            }
+                            disabled={
+                              isMock ||
+                              env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
+                              isUploading ||
+                              (!isManagedWorkerThread && modelControl.busy) ||
+                              (!isNewThread && isHistoryLoading) ||
+                              hasPendingApproval
+                            }
+                            inputLocked={
+                              hasPendingApproval ||
+                              workerAuthorizationRequired ||
+                              workerTask?.waiting_for_input
+                            }
+                            contextUsageBreakdown={contextUsageBreakdown}
+                            contextUsageEnabled={tokenUsageEnabled}
+                            onContextUsageOpen={() => {
+                              void threadTokenUsage.refetch();
+                            }}
+                            onContextChange={(context, options) => {
+                              if (options?.automatic)
+                                resolveThreadContext(threadId, context);
+                              else setSettings("context", context);
+                            }}
+                            onGoalChange={setLocalGoal}
+                            onPrepareThread={ensureProjectThread}
+                            onReferenceFileAttached={() => {
+                              if (!isNewThread) return;
+                              history.replaceState(
+                                null,
+                                "",
+                                `/workspace/chats/${threadId}`,
+                              );
+                              setThreadId(threadId);
+                              setIsNewThread(false);
+                            }}
+                            onSubmit={handleSubmit}
+                            onBusySubmit={
+                              canSendInput &&
+                              canCreateRuns &&
+                              !workerTask?.waiting_for_input
+                                ? sendInput
+                                : undefined
+                            }
+                            onStop={handleStop}
+                            canStopStreaming={canStopStreaming}
+                            canCreateRuns={canCreateRuns}
                           />
                         )}
                       </div>
-                    </div>
-                  )}
-                  {!isManagedWorkerThread && modelControl.request && (
-                    <div className="mb-3" data-testid="model-selection-card">
-                      <HumanInputCard
-                        request={modelControl.request}
-                        onSubmit={(response) => modelControl.choose(response)}
-                      />
-                    </div>
-                  )}
-                  {modelChoiceSummary && (
-                    <p
-                      className="text-muted-foreground mb-2 text-sm"
-                      data-testid="model-selection-applied"
-                    >
-                      {modelChoiceSummary}
-                    </p>
-                  )}
-                  {workerTask?.authorization_required && (
-                    <div className="mb-2">
-                      <WorkerAuthorizationAlert
-                        canRenew={canRenewWorkerAuthorization}
-                        busy={renewWorkerAuthorization.isPending}
-                        onRenew={() =>
-                          renewWorkerAuthorization.mutate(workerTask.task.id)
-                        }
-                      />
-                    </div>
-                  )}
-                  {mounted ? (
-                    <div className="w-full">
-                      <ThreadRunInputs
-                        inputs={runInputs}
-                        threadId={isNewThread || isMock ? undefined : threadId}
-                        isRunning={thread.isLoading}
-                        canCreate={
-                          canCreateRuns && !workerTask?.waiting_for_input
-                        }
-                        canCancel={canStopStreaming}
-                      />
-                      {workerSettled &&
-                        canCreateRuns &&
-                        !thread.isLoading &&
-                        !hasPendingApproval && (
-                          <p className="text-muted-foreground mb-2 px-3 text-xs">
-                            {t.coordinationTasks.sendingReopensWorker}
-                          </p>
+                    ) : (
+                      <div
+                        aria-hidden="true"
+                        className={cn(
+                          "bg-background/5 h-32 w-full rounded-2xl",
+                          isWelcomeMode && "bg-card shadow-xs",
                         )}
-                      {workerExecutionError && (
-                        <p
-                          role="alert"
-                          className="text-destructive mb-2 px-3 text-sm break-words"
-                        >
-                          {workerExecutionError}
-                        </p>
-                      )}
-                      {workerNeedsReply && workerTask ? (
-                        <WorkerComposer
-                          item={workerTask}
-                          draftState={workerDrafts}
-                          busy={
-                            isUploading || isHistoryLoading || workerReplyBusy
-                          }
-                          onSubmit={(message) =>
-                            resumeWorkerReply(
-                              message,
-                              pendingWorkerInput?.interrupt_id ??
-                                pendingWorkerInput?.request?.request_id,
-                            )
-                          }
-                        />
-                      ) : (
-                        <InputBox
-                          className={cn(
-                            "bg-background/5 w-full",
-                            isWelcomeMode && "-translate-y-2 sm:-translate-y-4",
-                          )}
-                          isWelcomeMode={isWelcomeMode}
-                          threadId={threadId}
-                          managedWorkerMode={isManagedWorkerThread}
-                          projectId={
-                            isManagedWorkerThread
-                              ? undefined
-                              : (projectParam ?? affiliatedProjectId)
-                          }
-                          draftThreadId={isNewThread ? "new" : threadId}
-                          knowledgeScopeControl={
-                            !isManagedWorkerThread &&
-                            selectorVisible &&
-                            knowledgeScope ? (
-                              <KnowledgeScopeSelector
-                                agentName="lead_agent"
-                                disabled={
-                                  thread.isLoading ||
-                                  isUploading ||
-                                  hasPendingApproval
-                                }
-                                selection={knowledgeScope}
-                                onChange={setKnowledgeScope}
-                              />
-                            ) : undefined
-                          }
-                          autoFocus={isWelcomeMode}
-                          status={
-                            thread.error
-                              ? "error"
-                              : thread.isLoading
-                                ? "streaming"
-                                : "ready"
-                          }
-                          context={settings.context}
-                          extraHeader={
-                            isWelcomeMode &&
-                            !hasGoal &&
-                            !hasTodos && (
-                              <Welcome mode={settings.context.mode} />
-                            )
-                          }
-                          disabled={
-                            isMock ||
-                            env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
-                            isUploading ||
-                            (!isManagedWorkerThread && modelControl.busy) ||
-                            (!isNewThread && isHistoryLoading) ||
-                            hasPendingApproval
-                          }
-                          inputLocked={
-                            hasPendingApproval ||
-                            workerAuthorizationRequired ||
-                            workerTask?.waiting_for_input
-                          }
-                          contextUsageBreakdown={contextUsageBreakdown}
-                          contextUsageEnabled={tokenUsageEnabled}
-                          onContextUsageOpen={() => {
-                            void threadTokenUsage.refetch();
-                          }}
-                          onContextChange={(context, options) => {
-                            if (options?.automatic)
-                              resolveThreadContext(threadId, context);
-                            else setSettings("context", context);
-                          }}
-                          onGoalChange={setLocalGoal}
-                          onPrepareThread={ensureProjectThread}
-                          onReferenceFileAttached={() => {
-                            if (!isNewThread) return;
-                            history.replaceState(
-                              null,
-                              "",
-                              `/workspace/chats/${threadId}`,
-                            );
-                            setThreadId(threadId);
-                            setIsNewThread(false);
-                          }}
-                          onSubmit={handleSubmit}
-                          onBusySubmit={
-                            canSendInput &&
-                            canCreateRuns &&
-                            !workerTask?.waiting_for_input
-                              ? sendInput
-                              : undefined
-                          }
-                          onStop={handleStop}
-                          canStopStreaming={canStopStreaming}
-                          canCreateRuns={canCreateRuns}
-                        />
-                      )}
-                    </div>
-                  ) : (
-                    <div
-                      aria-hidden="true"
-                      className={cn(
-                        "bg-background/5 h-32 w-full rounded-2xl",
-                        isWelcomeMode && "-translate-y-2 sm:-translate-y-4",
-                      )}
-                    />
-                  )}
-                  {env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" && (
-                    <div className="text-muted-foreground/67 w-full translate-y-12 text-center text-xs">
-                      {t.common.notAvailableInDemoMode}
-                    </div>
-                  )}
+                      />
+                    )}
+                    {env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" && (
+                      <div className="text-muted-foreground/67 w-full translate-y-12 text-center text-xs">
+                        {t.common.notAvailableInDemoMode}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            </main>
-          </div>
-        </ChatBox>
+              </main>
+            </div>
+          </ChatBox>
+        </FlowSelection.Provider>
       </SidecarProvider>
     </ThreadContext.Provider>
   );
