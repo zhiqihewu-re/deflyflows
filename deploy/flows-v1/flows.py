@@ -7,7 +7,7 @@ import datetime
 KIT=Path(__file__).resolve().parent
 T=KIT/'templates'
 OPS='deploy/flows-v1'
-FILES=['templates/web.Dockerfile','templates/api.Dockerfile','templates/flows_gateway.py','templates/create_user.py','flows.py','test_offline.py','templates/docker-compose.yml','templates/docker-compose.dev.yml',
+FILES=['ops.py','wheel_cache.py','templates/offline.Dockerfile','templates/web.Dockerfile','templates/api.Dockerfile','templates/flows_gateway.py','templates/create_user.py','flows.py','test_offline.py','templates/docker-compose.yml','templates/docker-compose.dev.yml',
        'templates/init-db.sh','templates/.env','templates/.env.dev','templates/worker.py']
 KEYS=['PG_ADMIN_PASSWORD','PG_APP_PASSWORD','REDIS_PASSWORD','BETTER_AUTH_SECRET',
       'AUTH_JWT_SECRET','DEER_FLOW_INTERNAL_AUTH_TOKEN','DEER_FLOW_CREDENTIALS_KEY',
@@ -151,6 +151,9 @@ def build(root):
         specs={'flows-web':(stage,['-f',OPS+'/templates/web.Dockerfile','--target','prod']),
                'flows-api':(stage,['-f',OPS+'/templates/api.Dockerfile']),
                'flows-edge':(edge,[]),'flows-export':(wk,[])}
+        wheels=root/'dev/work/cache/wheels'
+        if wheels.is_dir():
+            specs['flows-api']=(stage,['-f',OPS+'/templates/offline.Dockerfile','--build-context','wheels='+str(wheels)])
         images={}
         for name,(ctx,opts) in specs.items():
             tag=name+':'+rev
