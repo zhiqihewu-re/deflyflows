@@ -1,6 +1,9 @@
 import { v4 as uuid } from "uuid";
 import { z } from "zod";
 
+import type { Copy } from "@/core/i18n/locales/flows-editor";
+import type { UploadedFileInfo } from "@/core/uploads/api";
+
 const string = z.string();
 const id = z.uuid();
 const parameter = z.object({
@@ -80,6 +83,74 @@ export const documentSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type FlowDocument = z.infer<typeof documentSchema>;
+export type ReviewUpload = Pick<UploadedFileInfo, "filename" | "page_count">;
+
+// A filename is only a suggestion. Ambiguous labels need manual classification.
+function suggestRole(name: string, t: Copy) {
+  const matches = [
+    /委托|commission|entrust/i.test(name) && t.commissionRole,
+    /任务|task|assignment/i.test(name) && t.taskRole,
+    /报告|report/i.test(name) && t.reportRole,
+    /记录|record/i.test(name) && t.recordRole,
+  ].filter((match): match is string => typeof match === "string");
+  if (matches.length) return matches.length === 1 ? (matches[0] ?? "") : "";
+  const prefix = /^(WT|RW|BG|JL)(?:[-_.\s]|\d)/i.exec(name)?.[1]?.toUpperCase();
+  if (prefix === "WT") return t.commissionRole;
+  if (prefix === "RW") return t.taskRole;
+  if (prefix === "BG") return t.reportRole;
+  if (prefix === "JL") return t.recordRole;
+  return "";
+}
+
+export function attachReviewFiles(
+  doc: Draft<"review">,
+  batch: ReviewUpload[],
+  inventory: ReviewUpload[],
+  t: Copy,
+  manual = false,
+) {
+  const included = new Set(doc.content.files.map((f) => f.name));
+  const files = doc.content.files.slice();
+  for (const { filename: name, page_count } of batch) {
+    if (!/\.pdf$/i.test(name) || included.has(name)) continue;
+    included.add(name);
+    const pages =
+      inventory.find((f) => f.filename === name)?.page_count ?? page_count;
+    files.push({
+      id: uuid(),
+      name,
+      role: suggestRole(name, t),
+      relation: manual ? t.chosen : t.sameBatch,
+      pages:
+        typeof pages === "number" && Number.isSafeInteger(pages) && pages > 0
+          ? String(pages)
+          : "",
+    });
+  }
+  return files.length === doc.content.files.length
+    ? doc
+    : { ...doc, content: { ...doc.content, files } };
+}
+
+export function reviewRequest(doc: Draft<"review">, t: Copy) {
+  const [filename, ...additional_filenames] = doc.content.files.map(
+    (f) => f.name,
+  );
+  return (
+    t.request +
+    "\n" +
+    JSON.stringify({
+      reports_review: { action: "submit", filename, additional_filenames },
+      files: doc.content.files.map(({ name, role, pages, relation }) => ({
+        name,
+        role,
+        pages,
+        relation,
+      })),
+      scope_and_budget_notes: doc.content.notes,
+    })
+  );
+}
 export type Draft<K extends FlowDocument["kind"]> = Extract<
   FlowDocument,
   { kind: K }

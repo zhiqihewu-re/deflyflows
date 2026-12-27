@@ -63,6 +63,9 @@ def _project(workspace: Workspace, path: Path, sandbox: bool) -> tuple[dict, str
     title = names[0] if len(names) == 1 else f"{names[0]} 等 {len(names)} 份资料" if names else label
     result = receipt if verified else {}
     overall = result.get("overall_status")
+    issues = result.get("issue_count")
+    if isinstance(issues, dict):
+        issues = issues.get("total")
     public = {
         "thread_id": workspace.thread_id,
         "task_id": task,
@@ -74,7 +77,7 @@ def _project(workspace: Workspace, path: Path, sandbox: bool) -> tuple[dict, str
         "artifacts": artifacts,
         "verified": verified,
         "overall_status": overall if overall in {"pass", "fail", "insufficient_evidence"} else None,
-        "issue_count": _count(result.get("issue_count")),
+        "issue_count": _count(issues),
         "gap_count": _count(result.get("gap_count")),
         "partial": result.get("partial") if isinstance(result.get("partial"), bool) else None,
     }

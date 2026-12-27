@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { urlOfArtifact } from "@/core/artifacts/utils";
 import { buildArtifactViewerURL } from "@/core/artifacts/viewer";
-import { flowWork, useFlowIndex } from "@/core/flows-index";
+import { flowWork, reviewState, useFlowIndex } from "@/core/flows-index";
 import { useI18n } from "@/core/i18n/hooks";
 import { flowCopy, reviewCopy } from "@/core/i18n/locales/flows";
 import { pathOfThread } from "@/core/threads/utils";
@@ -68,6 +68,7 @@ function WorkRow({ row }: { row: ReturnType<typeof flowWork>[number] }) {
   const t = flowCopy[locale];
   const Icon = icons[row.kind];
   const rc = reviewCopy[locale];
+  const summary = "sandbox" in row ? reviewState(row).summary : null;
   const status = Object.hasOwn(t.status, row.status)
     ? t.status[row.status as keyof typeof t.status]
     : row.status;
@@ -79,7 +80,7 @@ function WorkRow({ row }: { row: ReturnType<typeof flowWork>[number] }) {
       <Icon className="text-primary size-4 shrink-0" />
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium">{row.title || t.untitled}</p>
-        <p className="text-muted-foreground truncate text-xs">
+        <p className="text-muted-foreground text-xs">
           {"sandbox" in row
             ? row.sandbox
               ? rc.sandbox
@@ -87,12 +88,15 @@ function WorkRow({ row }: { row: ReturnType<typeof flowWork>[number] }) {
             : t[row.kind]}{" "}
           · {"revision" in row ? "V" + row.revision + " · " : ""}
           {row.updated_at.slice(0, 10)}
+          {"sandbox" in row &&
+            summary === "noConclusion" &&
+            " · " + rc.partialDelivery}
         </p>
       </div>
-      <span className="text-muted-foreground text-xs">
+      <span className="text-muted-foreground max-w-[48%] text-right text-xs">
         {"sandbox" in row
-          ? row.status === "completed" && row.artifacts.length < 2
-            ? rc.missing
+          ? summary
+            ? rc[summary]
             : Object.hasOwn(rc, row.status)
               ? rc[row.status as keyof typeof rc]
               : status

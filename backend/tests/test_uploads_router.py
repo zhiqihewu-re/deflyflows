@@ -297,6 +297,31 @@ def test_upload_and_list_response_models_expose_size_as_int(tmp_path):
     assert result.files[0].size == len(b"hello uploads")
 
 
+def test_review_pages_are_opt_in_and_invalid_pdfs_stay_editable(tmp_path, monkeypatch):
+    import pypdfium2 as pdfium
+
+    monkeypatch.setattr(uploads, "get_uploads_dir", lambda *args, **kwargs: tmp_path)
+    monkeypatch.setattr(uploads, "get_paths", lambda: SimpleNamespace(sandbox_uploads_dir=lambda *args, **kwargs: tmp_path))
+    document = pdfium.PdfDocument.new()
+    try:
+        for _ in range(2):
+            document.new_page(100, 100).close()
+        document.save(tmp_path / "report.PDF")
+    finally:
+        document.close()
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-invalid")
+    (tmp_path / "notes.txt").write_bytes(b"notes")
+
+    def listing(**options):
+        response = asyncio.run(call_unwrapped(uploads.list_uploaded_files, "thread-local", request=MagicMock(), **options))
+        return {item.filename: item.page_count for item in response.files}
+
+    assert all(value is None for value in listing().values())
+    assert listing(include_pages=True) == {"report.PDF": 2, "broken.pdf": None, "notes.txt": None}
+    (tmp_path / "report.PDF").write_bytes(b"replaced")
+    assert listing(include_pages=True)["report.PDF"] is None
+
+
 def test_upload_openapi_schema_exposes_file_size_as_integer():
     upload_schema = uploads.UploadResponse.model_json_schema()
     list_schema = uploads.UploadListResponse.model_json_schema()

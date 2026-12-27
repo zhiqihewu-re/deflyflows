@@ -1,5 +1,6 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileUp, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { v4 as uuid } from "uuid";
 
 import { Button } from "@/components/ui/button";
@@ -12,7 +13,14 @@ import { useUploadedFiles, useUploadFiles } from "@/core/uploads/hooks";
 import { salesOutline } from "../flows-sales";
 
 import { Field } from "./editors";
-import type { Draft, FlowDocument, Section } from "./model";
+import {
+  attachReviewFiles,
+  reviewRequest,
+  type ReviewUpload,
+  type Draft,
+  type FlowDocument,
+  type Section,
+} from "./model";
 
 export function Artifacts({ doc, t }: { doc: FlowDocument; t: Copy }) {
   return (
@@ -41,6 +49,7 @@ export function Attachments({
   preview,
   ask,
   saved,
+  saving,
 }: {
   doc: FlowDocument;
   t: Copy;
@@ -48,9 +57,48 @@ export function Attachments({
   preview: (name: string) => void;
   ask: (message: string) => void;
   saved: boolean;
+  saving?: boolean;
 }) {
-  const { data, isLoading, isError, refetch } = useUploadedFiles(doc.thread_id);
+  const { data, isLoading, isError, isFetching, refetch } = useUploadedFiles(
+    doc.thread_id,
+    doc.kind === "review",
+  );
   const upload = useUploadFiles(doc.thread_id);
+  const client = useQueryClient();
+  const batchKey = ["flows-review-upload", doc.thread_id, doc.id];
+  // Keep successful uploads scoped to the active draft. Switching between the
+  // full screen and the side panel may unmount this picker during the upload.
+  const batch = useQuery<ReviewUpload[]>({
+    queryKey: batchKey,
+    enabled: false,
+    queryFn: () => [],
+  });
+  const queueUploads = async (files: File[]) => {
+    if (doc.kind !== "review") {
+      upload.mutate(files);
+      return;
+    }
+    const result = await upload.mutateAsync(files).catch(() => null);
+    if (!result?.files.length) return;
+    const added = result.files.map(({ filename, page_count }) => ({
+      filename,
+      page_count,
+    }));
+    client.setQueryData<ReviewUpload[]>(batchKey, (old) => [
+      ...(old ?? []),
+      ...added,
+    ]);
+  };
+  useEffect(() => {
+    if (doc.kind !== "review" || saving || isFetching || !batch.data?.length)
+      return;
+    const key = ["flows-review-upload", doc.thread_id, doc.id];
+    const additions = client.getQueryData<ReviewUpload[]>(key);
+    if (!additions?.length) return;
+    const next = attachReviewFiles(doc, additions, data?.files ?? [], t);
+    client.setQueryData(key, []);
+    if (next !== doc) setDoc(next);
+  }, [batch.data, client, doc, saving, isFetching, data, setDoc, t]);
   const input = useRef<HTMLInputElement>(null);
   const files = data?.files ?? [];
   const selected = doc.kind === "review" ? doc.content.files : [];
@@ -61,6 +109,10 @@ export function Attachments({
   );
   const verified =
     saved &&
+    !saving &&
+    !upload.isPending &&
+    !isFetching &&
+    !batch.data?.length &&
     !isError &&
     selected.length > 0 &&
     selected.length <= 10 &&
@@ -69,15 +121,7 @@ export function Attachments({
       (f) => /\.pdf$/i.test(f.name) && f.role.trim() && f.relation.trim(),
     );
   const prepare = () => {
-    if (!verified) return;
-    const [filename, ...additional_filenames] = selected.map((f) => f.name);
-    ask(
-      t.request +
-        "\n" +
-        JSON.stringify({ action: "submit", filename, additional_filenames }) +
-        "\n" +
-        JSON.stringify(selected),
-    );
+    if (verified && doc.kind === "review") ask(reviewRequest(doc, t));
   };
   return (
     <div className="space-y-3 rounded-xl border p-3">
@@ -92,7 +136,7 @@ export function Attachments({
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
-            if (files.length) upload.mutate(files);
+            if (files.length) void queueUploads(files);
           }}
         />
         <Button
@@ -106,6 +150,9 @@ export function Attachments({
           {upload.isPending ? t.working : t.upload}
         </Button>
       </div>
+      {doc.kind === "review" && (
+        <p className="text-muted-foreground">{t.inferred}</p>
+      )}
       {(upload.isError || !!upload.data?.skipped_files.length) && (
         <p role="alert" className="text-destructive">
           {t.uploadError}
@@ -147,22 +194,7 @@ export function Attachments({
                   disabled={included}
                   variant="outline"
                   onClick={() =>
-                    setDoc({
-                      ...doc,
-                      content: {
-                        ...doc.content,
-                        files: [
-                          ...selected,
-                          {
-                            id: uuid(),
-                            name,
-                            role: "",
-                            relation: "",
-                            pages: "",
-                          },
-                        ],
-                      },
-                    })
+                    setDoc(attachReviewFiles(doc, [f], files, t, true))
                   }
                 >
                   {included ? t.included : t.addFile}

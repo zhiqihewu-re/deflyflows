@@ -37,6 +37,7 @@ export const reviewSchema = item.extend({
   gap_count: z.number().nullable(),
   partial: z.boolean().nullable(),
   verified: z.boolean(),
+  needs_attention: z.boolean().optional(),
   artifacts: z.array(file.pick({ path: true, name: true, size: true })),
 });
 const indexSchema = z.object({
@@ -55,6 +56,40 @@ const indexSchema = z.object({
   next_offset: z.number().nullable(),
 });
 export type FlowIndex = z.infer<typeof indexSchema>;
+type Review = z.infer<typeof reviewSchema>;
+
+export function reviewState(r: Review) {
+  const finished = r.status === "completed";
+  const noConclusion =
+    !r.sandbox &&
+    finished &&
+    r.verified &&
+    r.overall_status === "insufficient_evidence";
+  const incomplete =
+    !r.sandbox &&
+    finished &&
+    (noConclusion || (r.verified && r.partial === true));
+  const pending =
+    !r.sandbox &&
+    (r.needs_attention === true ||
+      !finished ||
+      !r.verified ||
+      r.partial !== false ||
+      r.gap_count !== 0 ||
+      r.artifacts.length !== 2 ||
+      (r.overall_status !== "pass" && r.overall_status !== "fail"));
+  const summary = noConclusion
+    ? "noConclusion"
+    : incomplete
+      ? "incomplete"
+      : finished && r.artifacts.length < 2
+        ? "missing"
+        : finished && pending
+          ? "pending"
+          : null;
+  return { pending, noConclusion, incomplete, summary } as const;
+}
+
 export function flowWork(pages: FlowIndex[]) {
   const docs = pages.flatMap((p) =>
     p.documents.map((d) => ({
@@ -78,14 +113,7 @@ export function flowWork(pages: FlowIndex[]) {
       ...r,
       key: [r.thread_id, r.sandbox, r.task_id ?? r.updated_at].join("/"),
       kind: "review" as const,
-      pending:
-        !r.sandbox &&
-        (r.status !== "completed" ||
-          !r.verified ||
-          r.partial !== false ||
-          r.artifacts.length < 2 ||
-          !r.overall_status ||
-          r.overall_status === "insufficient_evidence"),
+      pending: reviewState(r).pending,
       href:
         pathOfThread(r.thread_id) +
         "?review=" +

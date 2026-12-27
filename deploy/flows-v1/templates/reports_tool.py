@@ -4,10 +4,12 @@ from typing import Literal
 import tempfile
 import base64
 import hashlib
+import hmac
 import json
 import os
 import uuid
 from pathlib import Path
+from contextlib import nullcontext
 
 import httpx
 from langchain_core.tools import tool
@@ -18,6 +20,9 @@ from deerflow.tools.types import Runtime
 PREFIX = "/mnt/user-data/uploads/"
 NOTICE = "仅为 reports 开发沙箱模拟结果，未实际审查原件，不可作为检测结论。沙箱不生成标注原件。"
 locks = [asyncio.Lock() for _ in range(32)]
+POLL_DELAYS = (2, 4, 8) + (10,) * 22
+POLL_SECONDS = 240
+WAITING = {"submitted", "accepted", "queued", "processing", "running"}
 
 
 def read_upload(folder, filename):
@@ -121,6 +126,22 @@ def private_write(path, data):
     Path(f.name).replace(path)
 
 
+def publish_once(destination, data):
+    """Atomic no-replace, including races with another process or an existing symlink."""
+    tmp = tempfile.NamedTemporaryFile(dir=destination.parent, delete=False)
+    temp = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(data)
+        try:
+            os.link(temp, destination)
+        except FileExistsError:
+            if destination.is_symlink() or not destination.is_file() or destination.stat().st_size != len(data) or destination.read_bytes() != data:
+                raise FileExistsError("成果已有不同内容") from None
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def review_files(outputs, reply, digest, members):
     task = str(uuid.UUID(reply["task_id"]))
     result = reply["result"]
@@ -140,17 +161,18 @@ def review_files(outputs, reply, digest, members):
             raise ValueError()
         files[".pdf"] = pdf
     for suffix, data in files.items():
-        destination = outputs / (stem + suffix)
-        if destination.is_symlink() or (destination.exists() and destination.read_bytes() != data):
-            raise ValueError()
-        if not destination.exists():
-            private_write(destination, data)
+        publish_once(outputs / (stem + suffix), data)
     hashes = {stem + suffix: hashlib.sha256(data).hexdigest() for suffix, data in files.items()}
+    conclusion = {"fail": "审查发现问题，需核对证据。", "pass": "已覆盖范围内未发现确定性问题，不代表合格。"}.get(
+        result.get("overall_status"), "证据不足，未形成有效审查结论，不能视为零问题。")
+    if result.get("partial"):
+        conclusion += "材料仅部分覆盖，整卷仍需核对。"
+    delivered = "JSON 和详细 PDF 已写入本会话。" if ".pdf" in files else "仅 JSON 已写入，详细 PDF 尚未交付。"
     return dict(task_id=task, source_sha256=digest, status="completed", sandbox=False, output_hashes=hashes,
                 files=["/mnt/user-data/outputs/" + stem + suffix for suffix in files],
-                pdf_available=".pdf" in files,
-                **{k:result.get(k) for k in ("overall_status","overall_label","partial","issue_count","gap_count")},
-                notice="真实审查，以结果文件为准。不得把执行完成或未发现确定性问题表述为合格。")
+                pdf_available=".pdf" in files, delivery="complete" if ".pdf" in files else "partial",
+                **{k:result.get(k) for k in ("overall_status","partial","issue_count","gap_count")},
+                notice=conclusion + delivered + "仅可展示 files 中的文件，下载成功需另行验证。")
 
 
 def read_receipt(index):
@@ -172,14 +194,50 @@ def reserve_receipt(index, members, names):
         json.dump({"pending": True, "members": members, "source_names": names}, f)
 
 
+def collection_grant(token, scope, receipt, names, members):
+    # Issued only after native approval and a confirmed submission. Legacy receipts
+    # are never silently upgraded by a query or by explicitly approved retrieval.
+    files = sorted(zip(names, members, strict=True))
+    payload = json.dumps(["collect-v1", scope, receipt["task_id"], receipt["ticket"], files]).encode()
+    return hmac.new(token.encode(), payload, hashlib.sha256).hexdigest()
+
+
+async def query_review(client, query, *, progress=False):
+    response = await client.post("review/progress" if progress else "review/status", json=query)
+    response.raise_for_status()
+    reply = response.json()
+    if reply["task_id"] != query["task_id"] or reply.get("sandbox") or reply["status"] not in WAITING | {"completed", "failed", "timeout"}:
+        raise ValueError()
+    return reply
+
+
+async def wait_for_delivery(client, query, initial):
+    latest = initial
+    try:
+        async with asyncio.timeout(POLL_SECONDS):
+            for delay in POLL_DELAYS:
+                await asyncio.sleep(delay)
+                latest = await query_review(client, query, progress=True)
+                if latest["status"] == "completed":
+                    return await query_review(client, query)
+                if latest["status"] not in WAITING:
+                    break
+    except TimeoutError:
+        if latest["status"] == "completed":
+            # Delivery timed out after execution finished. Do not invent a result.
+            return {**latest, "delivery_pending": True}
+    return latest
+
+
 async def run_review(paths, owner, thread, inputs, action, token):
     parts, members, digest, names = inputs
     scope = hashlib.sha256(json.dumps([owner, thread, digest]).encode()).hexdigest()
     cache = paths.thread_dir(thread, user_id=owner) / ".reports-review"
     outputs = paths.sandbox_outputs_dir(thread, user_id=owner)
-    async with locks[int(digest[:2],16) % len(locks)]:
+    async with nullcontext() if action == "progress" else locks[int(digest[:2],16) % len(locks)]:
         index = cache / digest
         receipt = await asyncio.to_thread(read_receipt, index)
+        fresh = receipt is None
         async with httpx.AsyncClient(base_url="http://reports-bridge:8090/", timeout=80,
                                      headers={"X-Flows-Token":token, "X-Flows-Scope":scope},
                                      trust_env=False, follow_redirects=False) as client:
@@ -200,27 +258,35 @@ async def run_review(paths, owner, thread, inputs, action, token):
                 receipt = response.json()
                 receipt = dict(task_id=str(uuid.UUID(receipt["task_id"])), ticket=receipt["ticket"], members=members,
                                source_names=names, status="submitted")
+                receipt["collection_grant"] = collection_grant(token, scope, receipt, names, members)
                 await asyncio.to_thread(private_write, index, json.dumps(receipt).encode())
             if receipt.get("pending"):
                 return "受理结果不确定，已阻止重复提交。请按开发审查标识核对：" + scope[:12]
             task = receipt["task_id"]
+            if action == "collect":
+                expected = collection_grant(token, scope, receipt, names, members)
+                if (not hmac.compare_digest(receipt.get("collection_grant", ""), expected)
+                        or sorted(zip(receipt["source_names"], receipt["members"], strict=True)) != sorted(zip(names, members, strict=True))):
+                    return "没有匹配的原卷取件授权。历史任务如需取件，请使用原生批准的 reports_review(action='status')，禁止重新提交。"
             try:
-                endpoint = "review/progress" if action == "progress" else "review/status"
-                response = await client.post(endpoint, json={"task_id": task, "ticket": receipt["ticket"], "scope": scope})
-                response.raise_for_status()
-                reply = response.json()
-                if reply["task_id"] != task or reply.get("sandbox"):
-                    raise ValueError()
+                query = {"task_id": task, "ticket": receipt["ticket"], "scope": scope}
+                reply = await query_review(client, query, progress=action == "progress")
                 if action == "progress":
                     return json.dumps(dict(task_id=task, sandbox=False, status=reply["status"], stage=reply.get("stage"),
                                            progress=reply.get("progress"), source_sha256=digest,
-                                           notice="本次仅查询真实进度，未取件、未发起新审查。"), ensure_ascii=False)
-                if reply["status"] == "completed":
+                                           notice="本次只查原任务进度，未取件、未发起新审查。执行完成不代表已有结论或文件。"), ensure_ascii=False)
+                if fresh and reply["status"] in WAITING:
+                    reply = await wait_for_delivery(client, query, reply)
+                if reply["status"] == "completed" and not reply.get("delivery_pending"):
                     reply = await asyncio.to_thread(review_files, outputs, reply, digest, receipt.get("members", members))
                 else:
-                    reply["notice"] = ("任务未成功，不要重提。" if reply["status"] in ("failed","timeout")
-                                       else "已受理。请稍后在本会话用 reports_status 查询，不要重新提交。")
-                    reply["source_sha256"] = digest
+                    reply["notice"] = ("任务未成功，未取得结论或文件，禁止重提。" if reply["status"] in ("failed","timeout")
+                                       else "已保留受理记录，尚未取得结论或文件。稍后用 reports_status 查进度或 reports_collect 取件，禁止重提。")
+                    reply.update(source_sha256=digest, sandbox=False, files=[],
+                                 delivery="unavailable" if reply["status"] in ("failed", "timeout") else "pending")
+                reply["origin"] = "new_submission" if fresh else "existing_receipt"
+                if not fresh:
+                    reply["notice"] = "沿用原任务回执，本次未新审。" + reply["notice"]
                 receipt.setdefault("members", members)
                 receipt.setdefault("source_names", names)
                 for field in ("status", "stage", "overall_status", "issue_count", "gap_count", "partial"):
@@ -228,16 +294,30 @@ async def run_review(paths, owner, thread, inputs, action, token):
                         receipt[field] = reply[field]
                 if "output_hashes" in reply:
                     receipt.setdefault("output_hashes", {}).update(reply.pop("output_hashes"))
-                await asyncio.to_thread(private_write, index, json.dumps(receipt).encode())
+                updated = json.dumps(receipt).encode()
+                if await asyncio.to_thread(index.read_bytes) != updated:
+                    await asyncio.to_thread(private_write, index, updated)
                 return json.dumps(reply, ensure_ascii=False)
+            except FileExistsError:
+                return "同名成果已有其他内容，未覆盖。请核对原任务交付记录，不要重新提交。"
             except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
+                if fresh:
+                    return json.dumps(dict(task_id=task, sandbox=False, status="submitted", source_sha256=digest, origin="new_submission",
+                                           delivery="pending", files=[], notice="已保存受理回执，最新状态待核，未确认结论及交付。请查询原任务，不要重提。"),
+                                      ensure_ascii=False)
                 return "暂未核实任务状态。请检查会话权限并仅用 reports_status 查询，不要重提。"
 
 
 @tool("reports_review")
 async def reports_review(runtime: Runtime, filename: str, action: Literal["submit","status"], additional_filenames: list[str] | None = None) -> str:
-    """仅限 reports 子智能体。submit 经用户批准提交真实审查，可能收费。整卷一次传 filename 和 additional_filenames 中的其余 PDF，禁止拆卷。status 仅取回该卷已生成成果。查进度使用 reports_status。禁止自动重试。"""
+    """submit 经一次原生批准提交真实审查（可能收费），含有限等待及按原授权在本会话补取同卷成果，不覆盖文件。整卷一次传 filename 和 additional_filenames 中的其余 PDF，禁止拆卷。status 仅供旧回执批准后取件。"""
     return await review_action(runtime, filename, additional_filenames, action)
+
+
+@tool("reports_collect")
+async def reports_collect(runtime: Runtime, filename: str, additional_filenames: list[str] | None = None) -> str:
+    """仅按原提交授权取回本用户本会话同卷已有成果。原始文件名和内容必须一致，不接受目标路径、不覆盖、不重审。"""
+    return await review_action(runtime, filename, additional_filenames, "collect")
 
 
 @tool("reports_status")

@@ -27,8 +27,19 @@ rs.mock("@/core/i18n/context", () => ({
 }));
 rs.mock("@/core/config", () => ({ getBackendBaseURL: () => "" }));
 rs.mock("@/core/uploads/hooks", () => ({
-  useUploadFiles: () => ({}),
-  useUploadedFiles: () => ({ data: { files: [] } }),
+  useUploadFiles: () => ({
+    mutateAsync: async () => ({ files: [{ filename: "本次检测报告.pdf" }] }),
+  }),
+  useUploadedFiles: (_id: string, pages: boolean) => ({
+    data: {
+      files: pages
+        ? [
+            { filename: "本次检测报告.pdf", size: 120, page_count: 4 },
+            { filename: "旧报告.pdf", size: 23, page_count: 2 },
+          ]
+        : [],
+    },
+  }),
 }));
 rs.mock("@/hooks/use-mobile", () => ({ useIsMobile: rs.fn(() => false) }));
 afterEach(() => {
@@ -36,6 +47,45 @@ afterEach(() => {
   rs.clearAllMocks();
 });
 describe("FlowsUI editor", () => {
+  it("auto-selects acknowledged PDFs without submitting, ignoring older thread files", async () => {
+    rs.mocked(gateway).mockImplementation(async () =>
+      Response.json({ documents: [] }),
+    );
+    const client = new QueryClient();
+    const ask = rs.fn();
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <FlowSelection.Provider
+          value={{
+            kind: "review",
+            registerEdit: rs.fn(),
+            onSelect: rs.fn(),
+            onClose: rs.fn(),
+            onAsk: ask,
+            registerComposer: rs.fn(),
+          }}
+        >
+          <FlowsProvider threadId="review-test">
+            <FlowsPanel />
+          </FlowsProvider>
+        </FlowSelection.Provider>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("旧报告.pdf");
+    fireEvent.change(container.querySelector("input[type=file]")!, {
+      target: { files: [new File(["PDF"], "本次检测报告.pdf")] },
+    });
+    expect(await screen.findByDisplayValue("检测报告")).toBeDefined();
+    expect(screen.getByDisplayValue("4")).toBeDefined();
+    expect(screen.getAllByLabelText("文件角色")).toHaveLength(1);
+    expect(ask).not.toHaveBeenCalled();
+    expect(
+      rs
+        .mocked(gateway)
+        .mock.calls.filter((call) => call[1]?.method === "POST"),
+    ).toHaveLength(0);
+    client.clear();
+  });
   it("preserves sample input across narrow panel close and resume, focusing the same review item", async () => {
     rs.mocked(useIsMobile).mockReturnValue(true);
     rs.mocked(gateway).mockImplementation(async () =>

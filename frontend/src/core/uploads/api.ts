@@ -7,6 +7,7 @@ import { getBackendBaseURL } from "../config";
 
 export interface UploadedFileInfo {
   filename: string;
+  page_count?: number | null;
   size: number;
   path: string;
   virtual_path: string;
@@ -183,9 +184,10 @@ export async function getUploadLimits(threadId: string): Promise<UploadLimits> {
  */
 export async function listUploadedFiles(
   threadId: string,
+  includePages = false,
 ): Promise<ListFilesResponse> {
   const response = await fetch(
-    `${getBackendBaseURL()}/api/threads/${threadId}/uploads/list`,
+    `${getBackendBaseURL()}/api/threads/${threadId}/uploads/list${includePages ? "?include_pages=true" : ""}`,
   );
 
   if (!response.ok) {

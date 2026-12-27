@@ -1,6 +1,8 @@
 import { describe, it, expect } from "@rstest/core";
 
 import {
+  attachReviewFiles,
+  reviewRequest,
   createDraft,
   documentSchema,
   moveSection,
@@ -8,8 +10,63 @@ import {
   proposeEdit,
   reviewSample,
 } from "@/components/workspace/flows-ui/model";
+import { editorStrings } from "@/core/i18n/locales/flows-editor";
 
 describe("Defly Flows drafts", () => {
+  it("uses only this successful PDF batch and verified page counts, preserving corrections and scope", () => {
+    const t = editorStrings("zh-CN");
+    const empty = createDraft("review", "thread", "bundle");
+    if (empty.kind !== "review") throw Error();
+    const inventory = [
+      "委托单.pdf",
+      "任务分配单.pdf",
+      "BG-demo.pdf",
+      "原始记录.PDF",
+      "其他报告.pdf",
+    ].map((filename, i) => ({ filename, page_count: [1, 1, 2, 9, 4][i] }));
+    const batch = [
+      ...inventory.slice(0, 4),
+      inventory[0]!,
+      { filename: "ignore.docx" },
+    ];
+    const doc = attachReviewFiles(empty, batch, inventory, t);
+    expect(doc.content.files.map((f) => f.role)).toEqual([
+      "委托单",
+      "任务单",
+      "检测报告",
+      "原始记录",
+    ]);
+    expect(doc.content.files.map((f) => f.pages)).toEqual(["1", "1", "2", "9"]);
+    expect(doc.content.files.every((f) => f.relation === t.sameBatch)).toBe(
+      true,
+    );
+    doc.content.files[0]!.role = "已修正";
+    expect(attachReviewFiles(doc, batch, inventory, t)).toBe(doc);
+    doc.content.notes = "总预算 15 元，超额停止";
+    const request = reviewRequest(doc, t);
+    expect(request).toContain(doc.content.notes);
+    expect(request).toContain("reports_status");
+    expect(request).toContain("reports_collect");
+    expect(request).not.toContain("其他报告.pdf");
+    expect(JSON.parse(request.split("\n").at(-1)!).reports_review).toEqual({
+      action: "submit",
+      filename: "委托单.pdf",
+      additional_filenames: ["任务分配单.pdf", "BG-demo.pdf", "原始记录.PDF"],
+    });
+    const unresolved = attachReviewFiles(
+      empty,
+      [
+        { filename: "报告及记录.pdf", page_count: -1 },
+        { filename: "unknown-23页.pdf" },
+      ],
+      [],
+      t,
+    );
+    expect(unresolved.content.files.map((f) => [f.role, f.pages])).toEqual([
+      ["", ""],
+      ["", ""],
+    ]);
+  });
   it("moves by section id and confirms only the referenced slide, preserving the other five", () => {
     const doc = createDraft("deck", "test", "A");
     if (doc.kind !== "deck") throw Error();

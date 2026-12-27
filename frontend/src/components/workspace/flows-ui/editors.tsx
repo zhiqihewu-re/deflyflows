@@ -519,6 +519,12 @@ export function ReviewEditor({
       <p className="text-muted-foreground">{t.restrictions}</p>
       <strong>
         {t.reviewFiles} · {c.files.length}
+        {c.files.length > 0 &&
+          c.files.every((f) => /^[1-9]\d{0,6}$/.test(f.pages)) &&
+          " · " +
+            t.totalPages +
+            " " +
+            c.files.reduce((sum, f) => sum + Number(f.pages), 0)}
       </strong>
       {c.files.map((f) => (
         <div key={f.id} className="space-y-3 rounded-lg border p-3">

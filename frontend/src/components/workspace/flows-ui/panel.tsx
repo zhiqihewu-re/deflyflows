@@ -342,6 +342,7 @@ export function FlowsPanel() {
                 />
                 {!locked && (
                   <Attachments
+                    saving={busy}
                     doc={doc}
                     t={t}
                     setDoc={setDoc}

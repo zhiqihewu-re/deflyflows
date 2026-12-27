@@ -225,6 +225,34 @@ class FlowsRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("documents?thread_id=owned")).json()["documents"], [])
         self.assertEqual((await self.send(action="generate", request_id=str(uuid4())))["revision"], 1)
 
+    async def test_completed_pair_with_no_conclusion_stays_pending(self):
+        root = self.paths.thread_dir("owned", user_id="alice")
+        directory = root / ".reports-review"
+        directory.mkdir(parents=True)
+        outputs = self.paths.sandbox_outputs_dir("owned", user_id="alice")
+        outputs.mkdir(parents=True)
+        task = str(uuid4())
+        result = dict(overall_status="insufficient_evidence", overall_label="未产出有效结论", partial=True, issue_count={"total": 0}, gap_count=4)
+        hashes = {}
+        for suffix, data in [(".json", json.dumps(dict(task_id=task, result=result)).encode()), (".pdf", b"%PDF-example")]:
+            name = "reports-review-" + task + suffix
+            (outputs / name).write_bytes(data)
+            hashes[name] = hashlib.sha256(data).hexdigest()
+        path = directory / ("e" * 64)
+        receipt = dict(task_id=task, status="completed", output_hashes=hashes, **result)
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        for endpoint in ("index", "reviews?thread_id=owned"):
+            review = (await self.client.get(endpoint)).json()["reviews"][0]
+            self.assertEqual(len(review["artifacts"]), 2)
+            self.assertTrue(review["verified"])
+            self.assertTrue(review["needs_attention"])
+            self.assertEqual(review["overall_status"], "insufficient_evidence")
+            self.assertEqual((review["issue_count"], review["gap_count"]), (0, 4))
+        for status, partial, gaps, expected in [("insufficient_evidence", False, 0, True), ("pass", True, 0, True), ("pass", False, 4, True), ("pass", False, None, True), ("fail", False, 0, False)]:
+            receipt.update(overall_status=status, partial=partial, gap_count=gaps)
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            self.assertEqual((await self.client.get("index")).json()["reviews"][0]["needs_attention"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

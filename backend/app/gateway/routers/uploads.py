@@ -3,10 +3,14 @@
 import logging
 import os
 import stat
+import subprocess
+import sys
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO
 
@@ -92,6 +96,7 @@ class UploadedFileInfo(BaseModel):
     artifact_url: str
     extension: str | None = None
     modified: float | None = None
+    page_count: int | None = None
     original_filename: str | None = None
     markdown_file: str | None = None
     markdown_path: str | None = None
@@ -361,9 +366,58 @@ def _upload_copy_lock(uploads_dir: Path):
     return upload_copy_lock(uploads_dir)
 
 
-def _list_uploaded_files_for_thread(thread_id: str, user_id: str) -> dict:
+@lru_cache(maxsize=256)
+def _pdf_pages(path: Path, identity: tuple[int, ...]) -> int | None:
+    # PDFium isn't thread-safe. Keep untrusted documents out of the gateway
+    # process, pass bytes only, and retain only counts for unchanged uploads.
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        if _file_identity(info) != identity or not stat.S_ISREG(info.st_mode):
+            return None
+        if stream.read(5) != b"%PDF-":
+            return None
+        stream.seek(0)
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", "import sys,pypdfium2 as pdf; print(len(pdf.PdfDocument(sys.stdin.buffer.read())))"],
+            input=stream.read(info.st_size),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+            timeout=3,
+            check=False,
+        )
+    if result.returncode == 0 and result.stdout.strip().isdigit():
+        return int(result.stdout) or None
+    return None
+
+
+def _file_identity(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _add_review_pages(directory: Path, files: list[dict]) -> None:
+    deadline = time.monotonic() + 5
+    remaining = 25 * 1024**2
+    candidates = [item for item in files if item["filename"].lower().endswith(".pdf")]
+    for item in sorted(candidates, key=lambda f: f.get("modified", 0), reverse=True)[:10]:
+        if time.monotonic() >= deadline:
+            break
+        path = directory / item["filename"]
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= remaining:
+                continue
+            remaining -= info.st_size
+            item["page_count"] = _pdf_pages(path, _file_identity(info))
+        except (OSError, subprocess.TimeoutExpired):
+            continue  # Optional metadata must never prevent listing or manual entry.
+
+
+def _list_uploaded_files_for_thread(thread_id: str, user_id: str, include_pages: bool = False) -> dict:
     uploads_dir = get_uploads_dir(thread_id, user_id=user_id)
     result = list_files_in_dir(uploads_dir)
+    if include_pages:
+        _add_review_pages(uploads_dir, result["files"])
     enrich_file_listing(result, thread_id)
 
     sandbox_uploads = get_paths().sandbox_uploads_dir(thread_id, user_id=user_id)
@@ -539,10 +593,10 @@ async def get_upload_limits(
 
 @router.get("/list", response_model=UploadListResponse)
 @require_permission("threads", "read", owner_check=True)
-async def list_uploaded_files(thread_id: ThreadId, request: Request) -> UploadListResponse:
+async def list_uploaded_files(thread_id: ThreadId, request: Request, include_pages: bool = False) -> UploadListResponse:
     """List all files in a thread's uploads directory."""
     try:
-        result = await run_file_io(_list_uploaded_files_for_thread, thread_id, get_effective_user_id())
+        result = await run_file_io(_list_uploaded_files_for_thread, thread_id, get_effective_user_id(), include_pages)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

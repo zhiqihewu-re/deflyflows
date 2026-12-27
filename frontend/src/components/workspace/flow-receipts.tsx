@@ -9,7 +9,7 @@ import { fetch } from "@/core/api/fetcher";
 import { urlOfArtifact } from "@/core/artifacts/utils";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { getBackendBaseURL } from "@/core/config";
-import { reviewSchema } from "@/core/flows-index";
+import { reviewSchema, reviewState } from "@/core/flows-index";
 import { useI18n } from "@/core/i18n/hooks";
 import { flowCopy, reviewCopy } from "@/core/i18n/locales/flows";
 
@@ -66,6 +66,7 @@ function Receipt({
     : t[data.status as "uncertain" | "accepted" | "processing" | "timeout"];
   const verified = !r.sandbox && data.verified;
   const overall = data.overall_status;
+  const { summary, noConclusion, incomplete } = reviewState(data);
   const finding =
     verified &&
     (overall === "pass" ||
@@ -85,8 +86,8 @@ function Receipt({
           {r.sandbox ? t.sandbox : t.live}
         </span>
         <span className="min-w-0 flex-1 truncate">{r.title}</span>
-        <span>
-          {status} · {t.delivery} {data.artifacts.length}/2
+        <span className="max-w-[48%] text-right text-xs">
+          {summary ? t[summary] : status}
         </span>
         <span>{expanded ? "−" : "+"}</span>
       </button>
@@ -94,6 +95,9 @@ function Receipt({
         <div className="mt-2 space-y-2 break-words">
           <p className="text-muted-foreground text-xs">
             {r.task_id} {r.source_names.join(" · ")}
+          </p>
+          <p>
+            {t.execution} · {status}
           </p>
           <p>
             {t.coverage} ·{" "}
@@ -108,12 +112,18 @@ function Receipt({
           <p>
             {t.result} · {r.sandbox ? t.simulated : finding}
           </p>
-          {verified && data.issue_count !== null && (
-            <p>
-              {t.entries} {data.issue_count} · {t.gap}{" "}
-              {data.gap_count ?? t.pending}
-            </p>
-          )}
+          {noConclusion && <p className="font-medium">{t.inconclusiveNote}</p>}
+          <p>
+            {incomplete && t.partialDelivery + " · "}
+            {t.filesOnly} {data.artifacts.length}/2
+          </p>
+          {verified &&
+            (data.issue_count !== null || data.gap_count !== null) && (
+              <p>
+                {t.entries} {data.issue_count ?? t.pending} · {t.gap}{" "}
+                {data.gap_count ?? t.pending}
+              </p>
+            )}
           <div className="flex flex-wrap gap-2">
             {data.artifacts.map((a) => (
               <a

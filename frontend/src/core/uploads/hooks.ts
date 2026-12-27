@@ -48,10 +48,14 @@ export function useUploadFiles(threadId: string) {
 /**
  * Hook to list uploaded files
  */
-export function useUploadedFiles(threadId: string) {
+export function useUploadedFiles(threadId: string, includePages = false) {
   return useQuery({
-    queryKey: ["uploads", "list", threadId],
-    queryFn: () => listUploadedFiles(threadId),
+    queryKey: ["uploads", "list", threadId, ...(includePages ? ["pages"] : [])],
+    queryFn: () =>
+      includePages
+        ? listUploadedFiles(threadId, true)
+        : listUploadedFiles(threadId),
+    ...(includePages ? { staleTime: 30_000 } : {}),
     enabled: !!threadId,
   });
 }

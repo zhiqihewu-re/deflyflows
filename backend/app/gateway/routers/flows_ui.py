@@ -97,6 +97,12 @@ async def save(request: Request, response: Response, body: Mutation) -> dict:
         raise _failed(exc) from None
 
 
+def _with_attention(review: dict) -> dict:
+    """Available outputs alone can never settle the business review."""
+    settled = review["status"] == "completed" and review["verified"] and review["overall_status"] in ("pass", "fail") and review["partial"] is False and review["gap_count"] == 0 and len(review["artifacts"]) == 2
+    return {**review, "needs_attention": not review["sandbox"] and not settled}
+
+
 def _inventory(thread_ids: list[str], owner: str, include_reviews: bool) -> tuple[list[dict], list[dict], list[dict], bool]:
     reviews = []
     files = []
@@ -110,7 +116,7 @@ def _inventory(thread_ids: list[str], owner: str, include_reviews: bool) -> tupl
             if include_reviews:
                 projected, cut, _ = receipts(workspace)
                 partial = partial or cut
-                reviews.extend(projected)
+                reviews.extend(_with_attention(item) for item in projected)
             for kind, directory in (("uploads", workspace.uploads), ("outputs", workspace.outputs)):
                 entries = list_files_in_dir(directory)["files"]
                 if len(entries) > 200:
@@ -174,4 +180,4 @@ async def review_receipts(request: Request, response: Response, thread_id: Threa
                 item["status"] = state
                 if state != "completed":
                     item.update(verified=False, overall_status=None, partial=None, issue_count=None, gap_count=None)
-    return {"reviews": items, "partial": partial}
+    return {"reviews": [_with_attention(item) for item in items], "partial": partial}
