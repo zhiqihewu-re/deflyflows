@@ -121,7 +121,8 @@ def ingest(db, data, scope):
         for source, code in sorted(members):
             db.sql("INSERT INTO member VALUES(?,?,?)", snapshot, source, code)
         result = reconcile(db, batch)
-        if members:
+        # A filtered subset cannot replace the complete active scope.
+        if result["eligible_for_activation"]:
             db.sql("""INSERT INTO active VALUES('synthetic',?) ON CONFLICT(domain) DO UPDATE SET snapshot_id=excluded.snapshot_id""", snapshot)
         return result
 
@@ -154,6 +155,7 @@ def reconcile(db, batch):
     return dict(
         synthetic=True,
         complete=True,
+        eligible_for_activation=bool(expected) and counts["outside"] == 0,
         batch=batch,
         input_hash=h,
         snapshot=snapshot,
