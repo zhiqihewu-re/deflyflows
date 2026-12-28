@@ -1,5 +1,5 @@
 # Run from dev/src in a fresh PowerShell 7 process. Never reuse a deployed database.
-param([string]$Python = 'python')
+param([string]$Python = 'python', [switch]$Inventory)
 $ErrorActionPreference = 'Stop'
 if ((git branch --show-current) -ne 'develop' -or
     (Get-Location).Path -ne (Resolve-Path "$PSScriptRoot/../..").Path -or
@@ -11,7 +11,8 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = "$(Resolve-Path backend)$([IO.Path]::PathSeparator)$env:PYTHONPATH"
 $run = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-$out = (New-Item -ItemType Directory -Path "../work/test-results/standards/K1A/$run").FullName
+$stage = if ($Inventory) {'K1B'} else {'K1A'}
+$out = (New-Item -ItemType Directory -Path "../work/test-results/standards/$stage/$run").FullName
 Write-Output $out
 git rev-parse HEAD > "$out/commit.txt"
 git status --short > "$out/worktree.txt"
@@ -42,7 +43,26 @@ try {
  }
  Invoke-TrialStep wrong-target 2 up
  Invoke-TrialAdmin "COMMENT ON DATABASE flows_dev_synthetic IS 'flows/dev/K1A/synthetic';"
- & $py -m unittest discover -s backend/tests -p test_flows_knowledge.py -v 2>&1 | Tee-Object -FilePath "$out/tests.txt"
+ $pattern='test_flows_knowledge.py'
+ if ($Inventory) {
+  $env:K1B_PASSWORD=[guid]::NewGuid().ToString('N')
+  $env:K1B_SEED_PASSWORD=[guid]::NewGuid().ToString('N')
+  $env:K1B_TEST_PG='1'
+  $env:K1B_EVIDENCE=$out
+  Invoke-TrialAdmin "CREATE ROLE k1b_reader LOGIN PASSWORD '$env:K1B_PASSWORD';
+   CREATE ROLE k1b_seed LOGIN PASSWORD '$env:K1B_SEED_PASSWORD';
+   CREATE SCHEMA k1b_sample;
+   CREATE TABLE k1b_sample.assets(sequence_id bigint PRIMARY KEY, institution text, grant_ref text, synthetic boolean, payload jsonb);
+   ALTER TABLE k1b_sample.assets ENABLE ROW LEVEL SECURITY;
+   CREATE POLICY authorized_sample ON k1b_sample.assets FOR SELECT TO k1b_reader
+     USING (institution='lab-a' AND grant_ref='synthetic-only' AND synthetic IS TRUE);
+   CREATE POLICY seed_sample ON k1b_sample.assets TO k1b_seed USING (true) WITH CHECK (true);
+   GRANT USAGE ON SCHEMA k1b_sample TO k1b_reader,k1b_seed;
+   GRANT SELECT ON k1b_sample.assets TO k1b_reader;
+   GRANT SELECT,INSERT,UPDATE ON k1b_sample.assets TO k1b_seed;"
+  $pattern='test_flows_knowledge*.py'
+ }
+ & $py -m unittest discover -s backend/tests -p $pattern -v 2>&1 | Tee-Object -FilePath "$out/tests.txt"
  "tests exit=$LASTEXITCODE" | Add-Content "$out/exit.txt"
  if ($LASTEXITCODE) {throw 'tests'}
  Invoke-TrialStep missing 3 import
@@ -63,4 +83,8 @@ try {
  docker stop -t 2 $id
  $env:K1A_PASSWORD=$null
  $env:POSTGRES_PASSWORD=$null
+ $env:K1B_PASSWORD=$null
+ $env:K1B_SEED_PASSWORD=$null
+ $env:K1B_TEST_PG=$null
+ $env:K1B_EVIDENCE=$null
 }

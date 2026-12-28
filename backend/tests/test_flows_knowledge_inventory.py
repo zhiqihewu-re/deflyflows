@@ -1,0 +1,168 @@
+"""K1B synthetic projection and failure cases. No reports connection."""
+
+import os
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+
+from app.flows.connectors.projected import projection, reader
+from app.flows.connectors.synthetic import canonical, digest
+from app.flows.detection.inventory import rehearse
+from app.flows.detection.knowledge import SCOPE, current, lookup
+from app.flows.detection.schema import offline, postgres
+
+
+def sample():
+    records = []
+    for number, channel, specialty in (("GB 175-2023", "cement", "水泥"), ("GB/T 1596-2017", "mineral_admixture", "粉煤灰"), ("GB/T 1596-2017/XG1-2024", "municipal_engineering_materials", "粉煤灰"), ("GB 50204-2015", "cement", "引用样例")):
+        common = dict(number=number, specialty=specialty, version="v1", synthetic=True, institution="lab-a", grant="synthetic-only")
+        body = "演练文本 " + number
+        sha = digest(body.encode())
+        amendment = "XG" in number
+
+        def add(source, **fields):
+            records.append(dict(common, channel=source, key=str(90071992547409931234 + len(records)), **fields))
+
+        add("std.standard_version", publication="published", base="GB/T1596-2017" if amendment else None)
+        add("source", text=body)
+        add(channel, original_hash=sha, fields={"condition": "模拟条件", "unit": "%", "note": "模拟表注"})
+        for form in ("appendix", "independent") if amendment else ("main",):
+            add("metra_library_documents_v2", publication="published", line=1, form=form, text=body, original_hash=sha)
+    return records
+
+
+def memory(records):
+    @contextmanager
+    def source():
+        yield len(records), lambda cursor, size: list(enumerate(records, 1))[cursor : cursor + size]
+
+    return source
+
+
+class Inventory(unittest.TestCase):
+    def test_B1_four_sides_and_coverage(self):
+        with offline() as db:
+            result = rehearse(db, source=memory(sample()), page_size=2)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["total"], 17)
+            self.assertEqual(sum(entry["count"] for entry in result["inventory"]), 17)
+            self.assertEqual(len(result["intersection"]), 4)
+            prior = current(db)
+            for i, side in enumerate(("registry", "original", "structured", "body")):
+                records = sample()
+                records.pop(i)
+                report = rehearse(db, source=memory(records))
+                self.assertEqual(report["gaps"]["GB175-2023"], ["missing_" + side])
+                self.assertNotIn("trial", report)
+                self.assertEqual(current(db), prior)
+
+    def test_B1_B3_missing_whole_version_or_scope_change(self):
+        with offline() as db:
+            prior = rehearse(db, source=memory(sample()))["trial"]["snapshot"]
+            missing = rehearse(db, source=memory(sample()[4:]))
+            self.assertEqual(len(missing["gaps"]["GB175-2023"]), 4)
+            for field in ("institution", "grant"):
+                records = sample()
+                records[0][field] = "changed"
+                self.assertEqual(rehearse(db, source=memory(records))["reason"], "scope_mismatch")
+            self.assertEqual(current(db), prior)
+
+    def test_B2_X1_bad_relationships(self):
+        with offline() as db:
+            for index, patch, reason in (
+                (3, dict(publication="draft"), "unpublished_body"),
+                (3, dict(line=0), "bad_block"),
+                (12, dict(text="冲突"), "bad_block"),
+                (8, dict(base="GB175-2023"), "bad_base"),
+                (10, dict(original_hash="wrong"), "bad_row"),
+            ):
+                records = sample()
+                records[index].update(patch)
+                report = rehearse(db, source=memory(records))
+                self.assertFalse(report["complete"])
+                self.assertIn(reason, sum(report["gaps"].values(), []))
+                self.assertIsNone(current(db))
+
+    def test_B3_disconnect_timeout_and_restart(self):
+        with offline() as db:
+            for failure in (TimeoutError, ConnectionError):
+
+                @contextmanager
+                def fault():
+                    def page(cursor, size):
+                        if cursor:
+                            raise failure
+                        return [(1, sample()[0])]
+
+                    yield 17, page
+
+                report = rehearse(db, source=fault, page_size=1)
+                self.assertEqual(report["reason"], failure.__name__)
+                self.assertEqual(report["last_key"], 1)
+                self.assertIsNone(current(db))
+            self.assertTrue(rehearse(db, source=memory(sample()))["complete"])
+
+    def test_B3_short_page_and_bad_source(self):
+        @contextmanager
+        def short():
+            yield 17, lambda cursor, size: []
+
+        with offline() as db:
+            self.assertEqual(rehearse(db, source=short)["reason"], "count_changed")
+            for change in ({"synthetic": False}, {"channel": "outside"}):
+                records = sample()
+                records[0].update(change)
+                self.assertEqual(rehearse(db, source=memory(records))["reason"], "invalid_projection")
+            self.assertIsNone(current(db))
+
+
+@unittest.skipUnless(os.getenv("K1B_TEST_PG") == "1", "requires isolated rehearsal database")
+class Projection(unittest.TestCase):
+    def test_B1_B2_B3_readonly_drift_restart_and_trace(self):
+        import psycopg
+
+        with postgres() as db, psycopg.connect(host="127.0.0.1", hostaddr="127.0.0.1", port=int(os.environ["K1A_PORT"]), dbname="flows_dev_synthetic", user="k1b_seed", password=os.environ["K1B_SEED_PASSWORD"], autocommit=True) as seed:
+            self.assertFalse(db.sql("SELECT has_schema_privilege(current_user,'k1b_sample','USAGE')").fetchone()[0])
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                db.sql("UPDATE k1b_sample.assets SET payload=payload WHERE false")
+            with seed.transaction():
+                for key, item in enumerate(sample(), 1):
+                    seed.execute("INSERT INTO k1b_sample.assets VALUES(%s,'lab-a','synthetic-only',true,%s::jsonb)", (key, canonical(item)))
+                seed.execute("""INSERT INTO k1b_sample.assets VALUES(18,'lab-b','synthetic-only',true,'{}'),(19,'lab-a','revoked',true,'{}'),(20,'lab-a','synthetic-only',false,'{}')""")
+            with reader() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM k1b_sample.assets").fetchone(), (17,))
+                self.assertEqual(conn.execute("SHOW transaction_read_only").fetchone(), ("on",))
+                self.assertFalse(conn.execute("SELECT has_database_privilege(current_user,current_database(),'CREATE')").fetchone()[0])
+                with self.assertRaises((psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)):
+                    conn.execute("DELETE FROM k1b_sample.assets WHERE false")
+
+            with db.conn.transaction(force_rollback=True):
+                # Separate committed writer is needed to cross the repeatable-read boundary.
+                db.migrate("up")
+
+                @contextmanager
+                def changing():
+                    with projection() as read:
+                        yield read
+                    seed.execute("""UPDATE k1b_sample.assets SET payload=jsonb_set(payload,'{version}','"v2"') WHERE sequence_id=1""")
+
+                failed = rehearse(db, source=changing, page_size=2)
+                self.assertEqual(failed["reason"], "source_changed")
+                self.assertIsNone(current(db))
+                report = rehearse(db, page_size=2)
+                self.assertTrue(report["complete"])
+                self.assertEqual(report["total"], 17)
+                self.assertEqual(report["trial"]["mappings"], 4)
+                snap = current(db)
+                ash = lookup(db, SCOPE, "GB/T1596", snap)["results"]
+                self.assertEqual(len(ash), 2)
+                self.assertEqual(ash[1]["base"], ash[0]["code"])
+                self.assertEqual(len(ash[1]["fields"]["sources"]), 5)
+                cement = lookup(db, SCOPE, "GB175", snap)["results"][0]
+                self.assertEqual(cement["fields"]["sources"][0]["version"], "v2")
+                self.assertEqual(cement["fields"]["sources"][0]["key"], "90071992547409931234")
+                self.assertEqual(rehearse(db, page_size=5)["trial"], report["trial"])
+                if os.getenv("K1B_EVIDENCE"):
+                    path = Path(os.environ["K1B_EVIDENCE"])
+                    for name, data in (("inventory", report), ("drift", failed), ("trace", dict(ash=ash, cement=cement))):
+                        (path / (name + ".json")).write_text(canonical(data) + "\n", encoding="utf-8")
