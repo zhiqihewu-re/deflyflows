@@ -34,7 +34,14 @@ def reconcile_assets(records):
         errors = ["missing_" + side for side in SIDES if not sides[side]]
         if code not in SAMPLE_CODES:
             errors.append("outside_sample")
-        sources[code] = [dict(channel=x["channel"], key=x["key"], version=x["version"], form=x.get("form"), raw_hash=digest(canonical(x).encode())) for side in SIDES for x in sides[side]]
+        sources[code] = [
+            dict(channel=x["channel"], key=x["key"], version=x["version"], form=x.get("form"), specialty=x["specialty"], publication=x.get("publication"), raw_hash=digest(canonical(x).encode())) for side in SIDES for x in sides[side]
+        ]
+        if len({x["specialty"] for x in sources[code]}) != 1:
+            errors.append("specialty_mismatch")
+        for side in SIDES:
+            if any(x.get("publication") != "published" for x in sides[side]):
+                errors.append("unpublished_" + side)
         if any(len(sides[side]) > 1 for side in ("registry", "original")):
             errors.append("ambiguous_version")
         if errors:
@@ -50,12 +57,8 @@ def reconcile_assets(records):
         base = code.split("/XG")[0] if "/XG" in code else None
         if registry.get("base") != base or (base and base not in groups):
             errors.append("bad_base")
-        if registry.get("publication") != "published":
-            errors.append("unpublished_registry")
         forms = set()
         for block in sides["body"]:
-            if block.get("publication") != "published":
-                errors.append("unpublished_body")
             if block.get("original_hash") != sha or block.get("text") != contents or type(block.get("line")) is not int or block["line"] != 1:
                 errors.append("bad_block")
             form = block.get("form")
@@ -89,8 +92,8 @@ def reconcile_assets(records):
         aligned[code] = bundle
 
     for code, bundle in list(aligned.items()):
-        if "base" in bundle and bundle["base"] not in aligned:
-            gaps[code] = ["unusable_base"]
+        if "base" in bundle and aligned.get(bundle["base"], {}).get("specialty") != bundle["specialty"]:
+            gaps[code] = ["specialty_mismatch" if bundle["base"] in aligned else "unusable_base"]
             del aligned[code]
     inventory = [dict(specialty=k[0], side=k[1], count=n) for k, n in sorted(counts.items())]
     return dict(inventory=inventory, intersection=sorted(aligned), gaps=gaps, sources=sources), list(aligned.values())

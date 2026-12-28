@@ -24,8 +24,8 @@ def sample():
             records.append(dict(common, channel=source, key=str(90071992547409931234 + len(records)), **fields))
 
         add("std.standard_version", publication="published", base="GB/T1596-2017" if amendment else None)
-        add("source", text=body)
-        add(channel, original_hash=sha, fields={"condition": "模拟条件", "unit": "%", "note": "模拟表注"})
+        add("source", publication="published", text=body)
+        add(channel, publication="published", original_hash=sha, fields={"condition": "模拟条件", "unit": "%", "note": "模拟表注"})
         for form in ("appendix", "independent") if amendment else ("main",):
             add("metra_library_documents_v2", publication="published", line=1, form=form, text=body, original_hash=sha)
     return records
@@ -40,6 +40,28 @@ def memory(records):
 
 
 class Inventory(unittest.TestCase):
+    def test_B2_specialty_and_publication_before_activation(self):
+        with offline() as db:
+            snap = rehearse(db, source=memory(sample()))["trial"]["snapshot"]
+            for i, field, value, reason in (
+                (12, "specialty", "cement", "specialty_mismatch"),
+                (10, "publication", "draft", "unpublished_structured"),
+                (10, "publication", None, "unpublished_structured"),
+                (9, "publication", "draft", "unpublished_original"),
+            ):
+                with self.subTest(index=i, value=value):
+                    records = sample()
+                    if value is None:
+                        del records[i][field]
+                    else:
+                        records[i][field] = value
+                    result = rehearse(db, source=memory(records))
+                    self.assertFalse(result["complete"])
+                    self.assertIn(reason, result["gaps"]["GB/T1596-2017/XG1-2024"])
+                    self.assertNotIn("trial", result)
+                    self.assertEqual(current(db), snap)
+            self.assertEqual(rehearse(db, source=memory(sample()))["trial"]["snapshot"], snap)
+
     def test_B1_four_sides_and_coverage(self):
         with offline() as db:
             result = rehearse(db, source=memory(sample()), page_size=2)
@@ -162,7 +184,28 @@ class Projection(unittest.TestCase):
                 self.assertEqual(cement["fields"]["sources"][0]["version"], "v2")
                 self.assertEqual(cement["fields"]["sources"][0]["key"], "90071992547409931234")
                 self.assertEqual(rehearse(db, page_size=5)["trial"], report["trial"])
+                rejected = []
+                for key, field, value, reason in ((13, "specialty", "cement", "specialty_mismatch"), (11, "publication", "draft", "unpublished_structured")):
+                    item = sample()[key - 1]
+                    seed.execute("UPDATE k1b_sample.assets SET payload=%s::jsonb WHERE sequence_id=%s", (canonical({**item, field: value}), key))
+                    result = rehearse(db, page_size=2)
+                    self.assertFalse(result["complete"])
+                    self.assertIn(reason, result["gaps"][ash[1]["code"]])
+                    rejected.append(result["gaps"])
+                    self.assertEqual(current(db), snap)
+                    self.assertEqual(lookup(db, SCOPE, "GB/T1596", current(db))["results"], ash)
+                    seed.execute("UPDATE k1b_sample.assets SET payload=%s::jsonb WHERE sequence_id=%s", (canonical(item), key))
+                    self.assertEqual(rehearse(db)["trial"], report["trial"])
+                seed.execute("""UPDATE k1b_sample.assets SET payload=jsonb_set(payload,'{version}','"v2"') WHERE sequence_id=13""")
+                revised = rehearse(db)
+                self.assertTrue(revised["complete"])
+                self.assertNotEqual(current(db), snap)
+                new = lookup(db, SCOPE, "GB/T1596", current(db))["results"]
+                self.assertEqual([entry["code"] for entry in new], [entry["code"] for entry in ash])
+                self.assertEqual(new[1]["block"], ash[1]["block"])
+                self.assertEqual({s["form"]: s["version"] for s in new[1]["fields"]["sources"] if s["form"]}, {"appendix": "v1", "independent": "v2"})
+                self.assertEqual(lookup(db, SCOPE, "GB/T1596", snap)["results"], ash)
                 if os.getenv("K1B_EVIDENCE"):
                     path = Path(os.environ["K1B_EVIDENCE"])
-                    for name, data in (("inventory", report), ("drift", failed), ("trace", dict(ash=ash, cement=cement))):
+                    for name, data in (("inventory", report), ("drift", failed), ("trace", dict(ash=ash, cement=cement)), ("restart", dict(rejected=rejected, revised=revised))):
                         (path / (name + ".json")).write_text(canonical(data) + "\n", encoding="utf-8")
