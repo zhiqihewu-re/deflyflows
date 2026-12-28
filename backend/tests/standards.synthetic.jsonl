@@ -1,0 +1,10 @@
+{"synthetic":true,"key":"90071992547409931234","version":"v1","number":"GB 175-2023","specialty":"水泥","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"合成水泥样例甲","row":{"item":"模拟项甲","unit":"%"}}
+{"synthetic":true,"key":"90071992547409931234","version":"v1","number":"GB 175-2023","specialty":"水泥","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"合成水泥样例甲","row":{"item":"模拟项甲","unit":"%"}}
+{"synthetic":true,"key":"old","version":"v1","number":"GB 175-2007","specialty":"水泥","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"","row":{"item":"模拟项甲","unit":"%"}}
+{"synthetic":true,"key":"xg","version":"v1","number":"GB/T 1596-2017/XG1-2024","specialty":"粉煤灰","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"合成修改单","row":{"item":"模拟修改项"},"base":"GB/T1596-2017"}
+{"synthetic":true,"key":"ash","version":"v1","number":"GB/T 1596-2017","specialty":"粉煤灰","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"合成粉煤灰样例乙","row":{"item":"模拟项乙"}}
+{"synthetic":true,"key":"bad","version":"v1","number":"GB/T 1596-2017/XG1-2024","specialty":"粉煤灰","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"合成修改单","row":{"item":"模拟修改项"},"base":"GB175-2023"}
+{"synthetic":true,"key":"draft","version":"v1","number":"GB/T 1596-2017","specialty":"粉煤灰","institution":"lab-a","grant":"synthetic-only","publication":"draft","body":"未发布","row":{"item":"模拟项乙"}}
+{"synthetic":true,"key":"other","version":"v1","number":"GB/T 1596-2017","specialty":"粉煤灰","institution":"lab-b","grant":"synthetic-only","publication":"published","body":"越权","row":{"item":"模拟项乙"}}
+{"synthetic":true,"key":"empty","version":"v1","number":"GB 175-2023","specialty":"水泥","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"","row":{}}
+{"synthetic":true,"key":"mirror","version":"v1","number":"GB 175-2023","specialty":"水泥","institution":"lab-a","grant":"synthetic-only","publication":"published","body":"合成水泥样例甲","row":{"item":"模拟项甲","unit":"%"}}
