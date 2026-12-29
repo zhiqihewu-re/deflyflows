@@ -44,6 +44,8 @@ class Query:
     vector: bool = True
     rerank: bool = True
     fulltext: bool = True
+    row: str = ""
+    column: str = ""
 
 
 def terms(value):
@@ -195,10 +197,11 @@ class Search:
                 continue
             if b["kind"] == "context" or (q.role and q.role != b["role"]) or (q.collection and q.collection != b["collection"]):
                 continue
-            if q.location and normalize(q.location) != normalize(b["location"]):
+            if any(value and normalize(value) != normalize(b[field]) for field, value in (("location", q.location), ("row", q.row), ("column", q.column))):
                 continue
             allowed[key] = b
-        if (code or q.location) and not allowed:
+        directed = bool(code or q.location or q.row or q.column)
+        if directed and not allowed:
             gaps.add("specified_basis_missing")
         for b in allowed.values():
             for required, since in b.get("amendments", {}).items():
@@ -211,7 +214,7 @@ class Search:
         routes = {}
         if q.mode in ("exact", "hybrid") or expand:
             # Exact material + purpose directory, optionally narrowed to one clause.
-            routes["exact"] = [k for k, b in allowed.items() if expand or code or q.location or b.get("directory", True)]
+            routes["exact"] = [k for k, b in allowed.items() if expand or directed or b.get("directory", True)]
             stats["exact"] = dict(count=len(routes["exact"]), ms=round((perf_counter() - start) * 1000, 3))
         tokens = terms(q.text)
         rows = {}

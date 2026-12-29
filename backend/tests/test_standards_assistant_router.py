@@ -45,6 +45,10 @@ class GatewayTrial(unittest.TestCase):
                 ref = res.json()["hits"][0]["ref"]
                 info = dict(snapshot_id=ref["snapshot_id"], evidence_id=ref["evidence_id"])
                 self.assertEqual(post("expand", **info).status_code, 200)
+                cell = post(location="表5", row="模拟行", column="模拟列").json()
+                self.assertEqual(cell["trace"]["final"], ["C4"])
+                self.assertFalse(post(location="表5", row="模拟行", column="其他列").json()["hits"])
+                self.assertEqual(post("expand", snapshot_id=cell["trace"]["snapshot_id"], evidence_id=cell["hits"][0]["ref"]["evidence_id"], row="其他行").status_code, 403)
                 self.assertEqual(post("expand", **dict(info, snapshot_id="0" * 64)).status_code, 403)
                 self.assertEqual(post(scope="lab").status_code, 422)
                 self.assertEqual(post(thread="other").status_code, 403)

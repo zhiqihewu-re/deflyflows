@@ -25,6 +25,8 @@ class Input(BaseModel):
     standard: str = Field(default="", max_length=80)
     role: str = Field(default="", max_length=32)
     location: str = Field(default="", max_length=80)
+    row: str = Field(default="", max_length=80)
+    column: str = Field(default="", max_length=80)
     snapshot_id: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 

@@ -6,7 +6,7 @@
 
 - 开发页 /workspace/standards/{threadId} 需要已有会话和线程。入口默认拒绝。在隔离开发进程同时给定 FLOWS_STANDARDS_TRIAL=synthetic-only、FLOWS_STANDARDS_USER、FLOWS_STANDARDS_THREAD 才绑定唯一合成项目。未配置真实机构、项目、资料授权解析器前禁止引入真实资料。
 - POST /api/flows-ui/standards/search?thread_id=… 接收 text、day (YYYY-MM-DD)、material（水泥或粉煤灰）、purpose（进场、出厂或型式），可指定 standard、location、role 和 snapshot_id。POST 同前缀的 expand 还要提供 snapshot_id 与 evidence_id。共用 Gateway 会话、线程所有权和页面 CSRF，禁止请求体注入范围。每次先授权，出结果前再次检查试用绑定。只缓存不可变合成目录，不缓存查询结果。无原件下载入口。
-- 页面与只读调用入口 app.flows.apps.standards_assistant.lookup 共用 Search.query。页面使用进程内小样本，联测另向同一接口注入 PG 源和 Milvus 向量查询。没有注册模型自主调用工具。检索内容只作数据，按纯文本显示。搜索字段与文本内显式标准、材料或阶段冲突时请用户核对。日期按左闭右开处理。具体版号只带本版修改单，停用版空缺时不换版。依据角色区分工程、施工、验收、产品与修改单。
+- 检索与展开均可用 row、column 精确限定表格行列。查无单元格时返回指定依据缺失，不能回退整表。页面与只读调用入口 app.flows.apps.standards_assistant.lookup 共用 Search.query。页面使用进程内小样本，联测另向同一接口注入 PG 源和 Milvus 向量查询。没有注册模型自主调用工具。检索内容只作数据，按纯文本显示。搜索字段与文本内显式标准、材料或阶段冲突时请用户核对。日期按左闭右开处理。具体版号只带本版修改单，停用版空缺时不换版。依据角色区分工程、施工、验收、产品与修改单。
 - 精确目录按材料、用途、可选角色与定位筛选，非目录补充块需靠召回。条款、表格单元按块定位，标题、邻条、表头、脚注、引用由显式边展开两层并去重。合成表格行列随证据返回。正文块 ID、文档 ID、版本、定位、角色、页码精度与 SHA-256 绑定快照，无页码按块查。缺正文和缺上下文单列，不输出专业答案。
 - method 对应 inspection_material_method 用途，markdown 对应 metra_markdown_v2。独立重建，集合名称由用途和索引摘要生成。中文双字词项全文匹配，128 维双字哈希模拟向量，COSINE，词项重叠模拟重排。精确项不因排序丢弃。可独立关闭全文、向量和重排。纯向量测试只验证管线。无 BGE-M3 权重、真实重排或语义命中率声明。
 - 查询诊断 trace 包含随机请求 ID、清单 ID、路由耗时、数量、前八块、最终块和缺口，不写原文。独立测试报告另存合成输入。试验按小样本全读验摘要，不能外推生产容量。

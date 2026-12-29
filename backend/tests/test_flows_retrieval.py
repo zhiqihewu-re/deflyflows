@@ -50,6 +50,16 @@ class Retrieval(unittest.TestCase):
         self.assertEqual(hit["ref"]["precision"], "block")
         self.assertEqual(s.query(C, hit["ref"]["evidence_id"])["hits"][0]["ref"], hit["ref"])
 
+    def test_cell_selection(self):
+        blocks = sample()
+        cell = next(b for b in blocks if b["block_id"] == "C4")
+        blocks.append(dict(cell, block_id="C4b", column="次列"))
+        s = service(blocks)
+        q = replace(C, standard="GB175-2023", location="表 5", row="模拟行", column="次列")
+        self.assertEqual(s.query(q)["trace"]["final"], ["C4b"])
+        self.assertEqual(s.query(replace(q, row="未知"))["status"], "incomplete")
+        self.assertFalse(s.query(replace(q, column="未知"))["hits"])
+
     def test_integrity(self):
         blocks = sample()
         blocks.extend([dict(blocks[0], block_id="copy"), dict(blocks[1], block_id="draft", publication="draft"), dict(blocks[2], block_id="secret", scope={})])
