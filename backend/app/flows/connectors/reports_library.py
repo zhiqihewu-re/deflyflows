@@ -1,4 +1,4 @@
-"""Run via stdin only in the reports development API container. Emit metadata only."""
+"""Reports development API stdin helper. Metadata by default, scoped export by private pipe."""
 
 import hashlib
 import json
@@ -31,7 +31,7 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def inspect_library():
+def inspect_library(export=None):
     import psycopg2
 
     conn = psycopg2.connect(
@@ -47,7 +47,7 @@ def inspect_library():
         result = {}
         for code, anchors in CODES.items():
             q.execute(
-                """SELECT id,code,state,count,original,clean FROM public.metra_library_documents_v2
+                """SELECT id,code,state,count,original,clean,name,created FROM public.metra_library_documents_v2
                          WHERE code=ANY(%s) OR starts_with(name,%s) ORDER BY id LIMIT 51""",
                 ([code, code.replace(" ", "")], code.replace("/", "_") + " "),
             )
@@ -55,21 +55,29 @@ def inspect_library():
             if len(docs) > 50:
                 raise ValueError
             result[code] = []
-            for doc, actual, state, count, original, clean in docs:
+            for doc, actual, state, count, original, clean, name, created in docs:
                 entry = dict(id_hash=sha(doc), code_matches=actual.replace(" ", "") == code.replace(" ", ""), published=state == "已发布", declared=count)
                 result[code].append(entry)
                 if not entry["published"] or not entry["code_matches"]:
                     continue
+                if export is not None:
+                    if code in export:
+                        raise ValueError("conflicting publications")
+                    export[code] = dict(document=dict(id=doc, code=actual, state=state, count=count, original=original, clean=clean, name=name, created=created), blocks=[])
                 lines = clean.splitlines()
                 entry.update(original_hash=sha(original), clean_hash=sha(clean), lines=len(lines), anchors={}, blocks=0, bad_bounds=0, foreign_blocks=0, content_mismatches=0)
                 q.execute(
-                    """SELECT id,number,first,last,text FROM public.metra_library_blocks_v2
+                    """SELECT id,number,first,last,text,heading,embedded FROM public.metra_library_blocks_v2
                              WHERE doc=%s ORDER BY number,id""",
                     (doc,),
                 )
                 hashes = []
                 while batch := q.fetchmany(100):
-                    for key, number, first, last, text in batch:
+                    for key, number, first, last, text, heading, embedded in batch:
+                        if export is not None:
+                            if number != len(export[code]["blocks"]) or doc != export[code]["document"]["id"]:
+                                raise ValueError
+                            export[code]["blocks"].append(dict(id=key, doc=doc, number=number, first=first, last=last, text=text, heading=heading, embedded=embedded))
                         entry["blocks"] += 1
                         hashes.append([sha(key), number, first, last, sha(text)])
                         if not 1 <= first <= last <= len(lines):
@@ -92,6 +100,11 @@ def inspect_library():
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(inspect_library()))
+        if sys.argv[1:] == ["--stage"] and not sys.stdout.isatty():
+            records = {}
+            metadata = inspect_library(records)
+            print(json.dumps(dict(metadata=metadata, records=records)))
+        else:
+            print(json.dumps(inspect_library()))
     except Exception as exc:
         sys.exit(type(exc).__name__)

@@ -4,6 +4,7 @@ import os
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from app.flows.connectors.projected import projection, reader
@@ -13,6 +14,7 @@ from app.flows.detection.inventory import rehearse
 from app.flows.detection.knowledge import SCOPE, current, lookup
 from app.flows.detection.schema import offline, postgres
 from app.flows.detection.source_check import audit
+from app.flows.detection.transfer import main, safe_path, stage, verify
 
 
 def sample():
@@ -43,6 +45,37 @@ def memory(records):
 
 
 class Inventory(unittest.TestCase):
+    def test_transfer_guard_and_paths(self):
+        with patch.dict(os.environ, FLOWS_ENV="prod", K1B_READ_SCOPE="cement-ash-stage"), self.assertRaises(PermissionError):
+            main()
+        for path in ("../../prod", "/other", "C:/prod", "images/../data", "images/abc:stream", "bad\\file"):
+            with self.assertRaises(ValueError):
+                safe_path(Path.cwd(), path)
+
+    def test_transfer_atomic_restart_and_tamper(self):
+        def sample_copy(data=b"{}\n"):
+            name = "registry/test.jsonl"
+            entry = dict(sha256=digest(data), bytes=len(data), records=1)
+            manifest = dict(state="restricted_staging", published=False, files={name: entry}, coverage={}, missing_images=[], source_hash=digest(data))
+            return manifest, {name: data}, {}
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            reads = iter([sample_copy(), sample_copy(b"[]\n")])
+            with self.assertRaisesRegex(ValueError, "source changed"):
+                stage(root, lambda: next(reads), root)
+            self.assertEqual(list(root.iterdir()), [])
+            first = stage(root, sample_copy, root)
+            self.assertFalse(first["reused"])
+            self.assertTrue(stage(root, sample_copy, root)["reused"])
+            target = root / first["folder"]
+            (target / "registry/test.jsonl").write_bytes(b"broken")
+            with self.assertRaisesRegex(ValueError, "file mismatch"):
+                verify(target, first["batch"])
+            with self.assertRaisesRegex(ValueError, "file mismatch"):
+                stage(root, sample_copy, root)
+            self.assertEqual((target / "registry/test.jsonl").read_bytes(), b"broken")
+
     def test_real_audit_requires_explicit_scope(self):
         for env, approval in (("prod", "cement-ash-audit"), ("dev", "")):
             with patch.dict(os.environ, FLOWS_ENV=env, K1B_READ_SCOPE=approval), self.assertRaises(PermissionError):

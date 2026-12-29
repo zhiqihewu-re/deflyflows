@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from app.flows.connectors import reports_library
@@ -77,17 +78,29 @@ def locations(text, clean, markers):
     return dict(raw_lf=find(text.split("\n")), raw_splitlines=find(text.splitlines()), clean=find(clean))
 
 
-def library():
+def require_staging():
+    if os.environ.get("FLOWS_ENV") != "dev" or os.environ.get("K1B_READ_SCOPE") != "cement-ash-stage":
+        raise PermissionError("restricted development copy")
+
+
+def library(*, stage=False):
+    if stage:
+        require_staging()
     name = "defly-development-api-1"
     labels = '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}'
     if subprocess.check_output(["docker", "inspect", "-f", labels, name], timeout=10).strip() != b"defly-development api":
         raise PermissionError
     script = Path(reports_library.__file__).read_bytes()
-    run = subprocess.run(["docker", "exec", "-i", name, "python", "-B", "-"], input=script, capture_output=True, timeout=90, check=True)
+    args = ["docker", "exec", "-i", name, "python", "-B", "-"]
+    if stage:
+        args.append("--stage")
+    run = subprocess.run(args, input=script, capture_output=True, timeout=90, check=True)
     return json.loads(run.stdout)
 
 
-def standard():
+def standard(*, collect=None):
+    if collect is not None:
+        require_staging()
     import psycopg
     from psycopg import sql
 
@@ -109,6 +122,10 @@ def standard():
         if (db, user, mode) != ("report_std", "std_app_ro", "on"):
             raise PermissionError
         codes = list(CODES)
+        if collect is not None:
+            for table in ("standard_master", "standard_version", "standard_table_ref"):
+                query = sql.SQL("SELECT to_jsonb(t)::text FROM std.{} t WHERE std_code=ANY(%s)").format(sql.Identifier(table))
+                collect("registry", "std." + table, [row for (row,) in c.execute(query, (codes,))])
         assets = {code: dict(master=0, versions=[], tables=[]) for code in codes}
         for code, n in c.execute("SELECT std_code,count(*) FROM std.standard_master WHERE std_code=ANY(%s) GROUP BY 1", (codes,)):
             assets[code]["master"] = n
@@ -125,10 +142,13 @@ def standard():
             hashes = []
             references = set()
             indicators = {}
+            originals = []
             with c.cursor(name="k1b_rows") as cursor:
                 cursor.execute(sql.SQL("SELECT to_jsonb(t)::text FROM {} t").format(relation))
                 while rows := cursor.fetchmany(128):
                     for (row,) in rows:
+                        if collect is not None:
+                            originals.append(row)
                         hashes.append(digest(row.encode()))
                         if code in ("GB 175-2023", "GB/T 1596-2017", "GB/T 1596-2017/XG1-2024"):
                             value = json.loads(row)
@@ -142,9 +162,19 @@ def standard():
                                 if label in str(value.get("indicator_name")):
                                     indicators.setdefault(label, []).append(hashes[-1])
             item.update(specialty=schema, rows=len(hashes), row_hashes=sorted(hashes), unique_contents=len(set(hashes)))
+            if collect is not None:
+                collect("structured", schema + "." + table, originals)
             item.update(references=sorted(references), indicator_hashes={k: sorted(v) for k, v in indicators.items()})
         lookups = {}
         for table, col in LOOKUPS.items():
+            if collect is not None:
+                query = sql.SQL("SELECT to_jsonb(t)::text FROM std.{} t WHERE {}=ANY(%s)").format(sql.Identifier(table), sql.Identifier(col))
+                with c.cursor(name="k1b_aux") as cursor:
+                    cursor.execute(query, (codes,))
+                    rows = [row for (row,) in cursor]
+                collect("lookups", "std." + table, rows)
+                lookups[table] = dict(Counter(json.loads(row)[col] for row in rows))
+                continue
             query = sql.SQL("SELECT {},count(*) FROM std.{} WHERE {}=ANY(%s) GROUP BY 1").format(sql.Identifier(col), sql.Identifier(table), sql.Identifier(col))
             lookups[table] = dict(c.execute(query, (codes,)).fetchall())
         c.rollback()
