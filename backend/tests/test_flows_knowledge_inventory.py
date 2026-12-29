@@ -12,6 +12,7 @@ from app.flows.connectors.reports_audit import capture, locations
 from app.flows.connectors.synthetic import canonical, digest
 from app.flows.detection.inventory import rehearse
 from app.flows.detection.knowledge import SCOPE, current, lookup
+from app.flows.detection.recovery import CEMENT, disposition, table_rows
 from app.flows.detection.schema import offline, postgres
 from app.flows.detection.source_check import audit
 from app.flows.detection.transfer import main, safe_path, stage, verify
@@ -45,6 +46,22 @@ def memory(records):
 
 
 class Inventory(unittest.TestCase):
+    def test_B2_recover_only_identified_table(self):
+        self.assertEqual(disposition(dict(code=CEMENT, line=255)), "recovered_table_5")
+        self.assertEqual(disposition(dict(code=CEMENT, line=163)), "promotional_context")
+        self.assertEqual(disposition(dict(code="GB/T 50146-2014", line=1193)), "foreign_boundary")
+        self.assertEqual(disposition(dict(code="GB/T 1346-2024", line=255)), "needs_matching_source")
+
+    def test_B2_table_span_alignment(self):
+        html = '<table><tr><td rowspan="2">grade</td></tr><tr></tr>'
+        for grade in range(1, 5):
+            html += f'<tr><td>{grade}</td><td>≥1.0</td><td rowspan="2">≥2.0</td><td>≥3.0</td><td rowspan="2">≥4.0</td></tr><tr><td>{grade}R</td><td>≥1.5</td><td>≥3.5</td></tr>'
+        self.assertEqual(table_rows(html + "</table>")[-1], ["4R", "≥1.5", "≥2.0", "≥3.5", "≥4.0"])
+        with self.assertRaises(ValueError):
+            table_rows(html.replace("4R", "5R"))
+        with self.assertRaises(ValueError):
+            table_rows(html.replace('rowspan="2"', 'rowspan="3"'))
+
     def test_transfer_guard_and_paths(self):
         with patch.dict(os.environ, FLOWS_ENV="prod", K1B_READ_SCOPE="cement-ash-stage"), self.assertRaises(PermissionError):
             main()
