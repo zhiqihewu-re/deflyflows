@@ -4,12 +4,15 @@ import os
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from app.flows.connectors.projected import projection, reader
+from app.flows.connectors.reports_audit import capture, locations
 from app.flows.connectors.synthetic import canonical, digest
 from app.flows.detection.inventory import rehearse
 from app.flows.detection.knowledge import SCOPE, current, lookup
 from app.flows.detection.schema import offline, postgres
+from app.flows.detection.source_check import audit
 
 
 def sample():
@@ -40,6 +43,31 @@ def memory(records):
 
 
 class Inventory(unittest.TestCase):
+    def test_real_audit_requires_explicit_scope(self):
+        for env, approval in (("prod", "cement-ash-audit"), ("dev", "")):
+            with patch.dict(os.environ, FLOWS_ENV=env, K1B_READ_SCOPE=approval), self.assertRaises(PermissionError):
+                capture()
+
+    def test_audit_rejects_drift_and_writeable_session(self):
+        def fixture(n):
+            return {"standard": {"stamp": n, "read_only": True}, "library": {"stamp": n, "read_only": True}, "disk": {"hash": n}}
+
+        reads = iter([fixture(1), fixture(2)])
+        failure = audit(lambda: next(reads))
+        self.assertEqual(failure["reason"], "source_changed")
+        self.assertNotIn("evidence", failure)
+        bad = fixture(1)
+        bad["library"]["read_only"] = False
+        with self.assertRaises(PermissionError):
+            audit(lambda: bad)
+
+    def test_boundary_line_coordinates(self):
+        text = "a\r\r\nsection\r\r\nforeign"
+        result = locations(text, text.splitlines(), ["section", "foreign", "absent"])
+        self.assertEqual(result["raw_lf"], [2, 3, None])
+        self.assertEqual(result["raw_splitlines"], [3, 5, None])
+        self.assertEqual(result["clean"], [3, 5, None])
+
     def test_B2_specialty_and_publication_before_activation(self):
         with offline() as db:
             snap = rehearse(db, source=memory(sample()))["trial"]["snapshot"]
@@ -91,7 +119,7 @@ class Inventory(unittest.TestCase):
 
     def test_B2_X1_bad_relationships(self):
         with offline() as db:
-            for index, patch, reason in (
+            for index, changes, reason in (
                 (3, dict(publication="draft"), "unpublished_body"),
                 (3, dict(line=0), "bad_block"),
                 (12, dict(text="冲突"), "bad_block"),
@@ -99,7 +127,7 @@ class Inventory(unittest.TestCase):
                 (10, dict(original_hash="wrong"), "bad_row"),
             ):
                 records = sample()
-                records[index].update(patch)
+                records[index].update(changes)
                 report = rehearse(db, source=memory(records))
                 self.assertFalse(report["complete"])
                 self.assertIn(reason, sum(report["gaps"].values(), []))
